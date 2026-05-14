@@ -1,0 +1,667 @@
+% IEEE Transactions on Aerospace and Electronic Systems
+% Draft — A Priori Prediction of Geophysical Anomaly Navigation Fixability
+% Author: James Brodovsky
+
+\documentclass[journal]{IEEEtran}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{cite}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\usepackage{bm}
+\usepackage{xcolor}
+\usepackage{multirow}
+\usepackage{array}
+
+\graphicspath{{figures/}{../data/analysis/}{../data/predictions/}}
+
+% ============================================================
+\begin{document}
+% ============================================================
+
+\title{A Priori Prediction of Geophysical Anomaly Navigation Fixability via Posterior Cram\'{e}r--Rao Bounds and Machine Learning}
+
+\author{James~Brodovsky~\IEEEmembership{Member,~IEEE}
+\thanks{J.~Brodovsky and P.~Dames are with the Department of
+        Electrical and Computer Engineering, Temple University,
+        Philadelphia, PA 19122 USA
+        (e-mail: james.brodovsky@temple.edu).}
+\thanks{Manuscript received XX; revised XX.}}
+
+\maketitle
+
+% ============================================================
+\begin{abstract}
+% ============================================================
+Passive geophysical anomaly maps—encompassing terrain elevation, magnetic anomaly, and gravity anomaly—offer navigation aiding that is immune to GNSS jamming and spoofing. A fundamental pre-mission question is: given a map and a planned trajectory, how much can position uncertainty be reduced? We term this quantity \emph{fixability} and present a framework for predicting it a priori, without executing costly Monte Carlo simulations. We generate 573,440 synthetic scenarios spanning eight parameter dimensions: initial position uncertainty (\SIrange{10}{1000}{\metre}), vehicle speed (\SIrange{1}{20}{\metre\per\second}), trajectory duration (\SIrange{300}{3600}{\second}), INS drift rate (\SIrange{0.028}{0.278}{\metre\per\second}), measurement noise (\numrange{0.01}{0.5} normalized field units), spectral slope ($\beta \in [0.7, 3.5]$), correlation length (\SIrange{300}{4500}{\metre}), and map resolution (1--500\,m/px). For each scenario, we compute the Posterior Cram\'{e}r--Rao Bound (PCRB) as a theoretical lower bound on achievable estimation error, and extract a nine-dimensional feature vector capturing map information content and trajectory geometry. An XGBoost regressor trained on \(\log_{10}(\text{CEP}_\text{final})\) achieves \(R^2 = 0.956\) and mean absolute error of 0.090 $\log_{10}$\,units (${\approx}23\%$ multiplicative) on a held-out test set. SHAP attribution identifies initial position uncertainty and map gradient RMS as the dominant predictors. The learned model enables sub-millisecond pre-mission screening of candidate trajectories and map regions, supporting operational deployment planning for geophysical anomaly navigation systems.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Geophysical anomaly navigation, terrain-aided navigation, magnetic anomaly navigation, Posterior Cramér-Rao Bound, Fisher information, GNSS-denied navigation, machine learning, XGBoost, fixability prediction, inertial navigation.
+\end{IEEEkeywords}
+
+% ============================================================
+\section{Introduction}
+\label{sec:intro}
+% ============================================================
+
+\IEEEPARstart{G}{lobal} Navigation Satellite Systems (GNSS) are the primary means of positioning for both civilian and military platforms, yet their low received signal power renders them vulnerable to jamming and spoofing. Incidents of deliberate GNSS denial have increased markedly in recent years~\cite{smith_agencies_2025}, and demonstrated spoofing attacks have shown the ability to redirect maritime and aerial platforms~\cite{humphreys2008,tippenhauer2011}. This fragility motivates the development of complementary, unjammable navigation modalities capable of sustaining position accuracy in GPS-denied environments.
+
+Geophysical anomaly maps—including terrain elevation, crustal magnetic anomaly, and free-air gravity anomaly—offer a passive aiding channel that depends on no radio-frequency infrastructure and cannot be deliberately denied. By measuring the local value of a geophysical field and comparing it against a pre-stored reference map, a vehicle can infer its position through \emph{map-matching}. This paradigm has a long operational history: the TERCOM algorithm for terrain-aided cruise missile guidance dates to the 1970s~\cite{tercom_performance,boozer1988TAN}, and magnetic anomaly navigation has been demonstrated for aerial vehicles~\cite{canciani2016absolute,canciani2017airborne} and submarines~\cite{tyren1982magnetic}. Gravity-aided systems have followed a similar trajectory, with the Gravity-Aided Inertial Navigation System (GAINS)~\cite{jircitano1991gravity} and subsequent gravity matching algorithms~\cite{gravnav} demonstrating operationally relevant accuracy.
+
+Despite this history, a fundamental planning question has received comparatively little systematic treatment: \emph{given a geophysical map region and a planned vehicle trajectory, how much will position uncertainty be reduced?} We term this quantity \emph{fixability}—the ratio by which Circular Error Probable (CEP) decreases through map-aided navigation. Fixability is not a property of the map alone, nor of the trajectory alone, but of their interaction. A spectrally rich map traversed at high speed may yield less improvement than a moderate map traversed slowly, because the sampling rate determines how many statistically independent measurements are collected. Conversely, a high-quality inertial sensor that accumulates little dead-reckoning error may derive less benefit from map aiding than a low-quality sensor operating in a region of significant accumulated drift.
+
+Pre-mission fixability prediction has practical importance for at least three operational contexts. First, mission planners can use it to identify map regions that provide sufficient navigation improvement and avoid featureless areas where aiding is negligible. Second, trajectory optimization can exploit fixability models to design paths that maximize information gain subject to mission constraints. Third, multi-sensor fusion architectures can use predicted fixability to schedule map-aiding computation dynamically—investing particle filter resources only where payoff is anticipated.
+
+Current practice addresses fixability assessment via Monte Carlo simulation: a particle filter or ensemble Kalman filter is run over the planned trajectory for multiple random realizations of the initial state, and the empirical performance distribution is estimated~\cite{gustafsson2002,anom-pf}. This approach is accurate but computationally expensive—requiring seconds to minutes per scenario on modern hardware—and is impractical for rapid screening of large candidate areas or real-time trajectory planning. Analytical alternatives based on the Fisher Information Matrix (FIM) and Posterior Cramér-Rao Bound (PCRB) offer a deterministic bound~\cite{ProbRob} but are typically evaluated scenario-by-scenario and provide limited insight into the high-dimensional parameter space.
+
+This paper presents a comprehensive framework for a priori fixability prediction that combines PCRB analysis with supervised machine learning. We make the following contributions: \begin{enumerate}
+    \item A large-scale synthetic parameter sweep of
+          \emph{573,440 scenarios} spanning eight parameter dimensions
+          relevant to operational geophysical anomaly navigation,
+          with the PCRB-predicted final CEP computed for every scenario.
+    \item A systematic sensitivity analysis revealing that initial
+          position uncertainty ($\sigma_0$) and measurement noise
+          ($\sigma_\text{meas}$) are the dominant fixability drivers
+          (Spearman $\rho = {+}0.75$ and $-0.47$, respectively),
+          with map spectral characteristics as secondary factors.
+    \item A trained XGBoost regressor that predicts final CEP
+          from nine interpretable features with $R^2 = 0.956$ and
+          mean absolute error of 0.090 $\log_{10}$ units, enabling
+          sub-millisecond inference over any combination of
+          scenario parameters.
+    \item SHAP-based feature attribution quantifying the relative
+          contribution of each parameter class, and an empirical
+          scaling law relating fixability to map gradient RMS
+          and total path length.
+\end{enumerate}
+
+The remainder of this paper is organized as follows. Section~\ref{sec:related} reviews related work. Section~\ref{sec:problem} formulates the fixability prediction problem. Section~\ref{sec:theory} develops the theoretical framework. Section~\ref{sec:method} describes the experimental methodology. Section~\ref{sec:results} presents results. Section~\ref{sec:discussion} discusses implications and limitations. Section~\ref{sec:conclusion} concludes.
+
+% ============================================================
+\section{Related Work}
+\label{sec:related}
+% ============================================================
+
+\subsection{Terrain-Aided Navigation}
+
+Terrain-aided navigation (TAN) is the oldest and best-studied form of geophysical map-matching. The TERCOM algorithm operates by correlating a sequence of measured terrain heights against a pre-stored digital terrain model using a normalized cross-correlation metric~\cite{tercom_performance,boozer1988TAN,baker1977terrain}. Its principal limitation is sensitivity to map resolution and the requirement that the terrain be sufficiently distinctive—flat or repetitively undulating terrain provides little position information. The Sandia Inertial Terrain-Aided Navigation (SITAN) system~\cite{sitan1,sitan2,sitan3} addressed TERCOM's batch processing delay by incorporating terrain matching into a recursive Extended Kalman Filter, enabling continuous rather than point-fix updates. Probabilistic extensions using particle filters have since demonstrated improved robustness to multimodal terrain profiles and non-Gaussian measurement noise~\cite{zhao2015TAN_PF}.
+
+\subsection{Magnetic and Gravity Anomaly Navigation}
+
+Magnetic anomaly navigation follows a structurally similar approach, correlating measured total-field or vector magnetic anomaly against the World Digital Magnetic Anomaly Map (WDMAM)~\cite{wdmam} or regional surveys. Canciani and Raquet~\cite{canciani2016absolute,canciani2017airborne} demonstrated airborne magnetic anomaly navigation at flight-test scale, achieving position errors below \SI{100}{\metre} over terrain with adequate anomaly gradient. For underwater vehicles, where both magnetic and gravity fields are accessible, combined aiding has been explored~\cite{magnav,donovan2012}. Gravity-aided navigation using the EGM2008 global gravity model~\cite{EGM2008} has been demonstrated for both airborne~\cite{jircitano1991gravity} and ship-borne applications~\cite{gravnav}. A shared limitation across these modalities is that map information density is highly heterogeneous: geologically active regions and bathymetric relief provide rich gradient fields, while oceanic abyssal plains and flat continental interiors do not.
+
+\subsection{Particle Filters for Map-Matching}
+
+The Rao-Blackwellized Particle Filter (RBPF) and related particle-based estimators have become the standard framework for geophysical map-matching in nonlinear, non-Gaussian settings~\cite{gustafsson2002,ProbRob}. Wang et~al.~\cite{wang2016particle} demonstrated particle filter gravity matching with sigma-point measurement updates. Anonsen and Hallingstad~\cite{ANONSEN2007106} applied sigma-point Kalman filters to bathymetric navigation for underwater vehicles. The authors' prior work~\cite{anom-ukf,anom-pf} implemented and benchmarked EKF, UKF, and particle filter estimators for magnetic and gravity anomaly aiding, characterizing their relative performance under varying sensor quality and map conditions using the MEMS-Nav dataset~\cite{mems-nav-dataset}. The present work extends these results by characterizing fixability across the full operational parameter space.
+
+\subsection{Performance Bounds and Map Quality}
+
+The Cramér-Rao Bound (CRB) and its posterior generalization, the PCRB, provide theoretical lower bounds on the mean-squared estimation error achievable by any unbiased estimator. For nonlinear systems with Gaussian noise, the PCRB is computed via a recursive information matrix equation~\cite{ProbRob} that accounts for process noise (information loss from INS drift) and measurement information gain (from map gradient observations). The Fisher Information Matrix at each timestep is rank-1 for scalar field measurements, with information concentrated in the gradient direction.
+
+Prior work on map quality assessment for TAN has focused primarily on roughness metrics such as RMS slope, terrain profile variance, and cross-correlation descriptors~\cite{Lucido1998Segmentation}. These metrics are engineered features designed to predict whether TERCOM-style correlation will succeed, but they are not grounded in information-theoretic bounds and do not generalize across field types (terrain, magnetic, gravity) or estimator architectures. This paper takes a more principled approach, computing the exact PCRB for each scenario and learning a predictor from the resulting data.
+
+% ============================================================
+\section{Problem Formulation}
+\label{sec:problem}
+% ============================================================
+
+\subsection{System Model}
+
+We model the vehicle as a point mass navigating in two horizontal dimensions. The state vector at time $k$ is \begin{equation}
+    \bm{x}_k = \begin{bmatrix} p_x \\ p_y \end{bmatrix}_k
+    \in \mathbb{R}^2,
+\end{equation} representing position in a local East-North coordinate frame. Velocity is assumed known from the INS solution (or commanded from the trajectory plan); position uncertainty arises from dead-reckoning drift accumulated by integrating noisy inertial measurements.
+
+The discrete-time \emph{dynamics model} is a random walk,\begin{equation}
+    \bm{x}_k = \bm{x}_{k-1} + \bm{w}_k, \quad
+    \bm{w}_k \sim \mathcal{N}(\bm{0}, \mathbf{Q}),
+    \label{eq:dynamics}
+\end{equation} where $\mathbf{Q} = \sigma_Q^2 \mathbf{I}_2$ is the per-step position process noise covariance. The scalar $\sigma_Q$ is calibrated so that the RMS position error after one hour of unaided dead-reckoning matches a specified \emph{INS drift rate} $\dot{\epsilon}$ (in \si{\metre\per\second}), using binary search over the accelerometer noise parameter of a simulated IMU model~\cite{strapdown-rs}. This yields INS qualities spanning entry-level MEMS devices ($\dot{\epsilon} = \SI{1.0}{\km\per\hour}$) to tactical-grade systems ($\dot{\epsilon} = \SI{0.1}{\km\per\hour}$).
+
+The \emph{measurement model} treats the vehicle's geophysical sensor as reading the scalar field value at its current position, corrupted by additive Gaussian noise: \begin{equation}
+    z_k = h(\bm{x}_k) + v_k, \quad
+    v_k \sim \mathcal{N}(0, \sigma_\text{meas}^2),
+    \label{eq:meas}
+\end{equation} where $h: \mathbb{R}^2 \to \mathbb{R}$ is the geophysical map, evaluated via bilinear interpolation at continuous positions, and $\sigma_\text{meas}$ is the measurement noise standard deviation in normalized field units. The model applies equally to terrain elevation, magnetic total-field intensity, or gravity anomaly, provided the map is normalized to zero mean and unit variance.
+
+The \emph{initial position uncertainty} is Gaussian with covariance $\mathbf{P}_0 = \sigma_0^2 \mathbf{I}_2$. The scalar $\sigma_0$ represents the one-sigma radial position uncertainty prior to map-aided navigation—equivalent to the position error accumulated by the INS since the last GNSS fix.
+
+\subsection{Performance Metric}
+
+Navigation performance is characterized by the \emph{Circular Error Probable} (CEP), defined as the radius of a circle centered at the true position that contains 50\% of position estimates. For an isotropic Gaussian distribution with covariance $\mathbf{P}$,\begin{equation}
+    \text{CEP}(\mathbf{P}) = \sqrt{\frac{\operatorname{tr}(\mathbf{P})}{2}}
+    \cdot \sqrt{2 \ln 2}.
+    \label{eq:cep}
+\end{equation} The initial CEP prior to map-aided navigation is $\text{CEP}_\text{init} = \sigma_0 \sqrt{2 \ln 2}$. After processing $N$ geophysical measurements along a trajectory, the PCRB provides a lower bound on the achievable covariance $\mathbf{P}_N$, and the corresponding bound on the final CEP is $\text{CEP}_\text{final} = \text{CEP}(\mathbf{P}_N)$.
+
+The primary performance metric is the \emph{CEP improvement ratio}: \begin{equation}
+    \varrho = \frac{\text{CEP}_\text{init}}{\text{CEP}_\text{final}},
+    \label{eq:improvement}
+\end{equation} which measures how many-fold position uncertainty is reduced through geophysical aiding. A ratio $\varrho = 1$ means no improvement; $\varrho = 10$ means a tenfold reduction in
+CEP.
+
+\subsection{The Fixability Prediction Problem}
+
+Given a feature representation $\bm{\phi}(\mathcal{M}, \mathcal{T})$ of a map region $\mathcal{M}$ and a planned trajectory $\mathcal{T}$, the fixability prediction problem is to learn a function \begin{equation}
+    f: \bm{\phi} \mapsto \text{CEP}_\text{final}
+\end{equation} that is accurate enough to support pre-mission screening without the overhead of a PCRB recursion or Monte Carlo simulation. The feature vector $\bm{\phi}$ should be computable from the map and trajectory plan alone—without running the estimator.
+
+% ============================================================
+\section{Theoretical Framework}
+\label{sec:theory}
+% ============================================================
+
+\subsection{Synthetic Map Generation}
+\label{sec:mapgen}
+
+We generate synthetic geophysical maps using spectral synthesis with a power-law power spectral density (PSD). In the 2D wavenumber domain, the radially averaged PSD is \begin{equation}
+    S(\kappa) = \kappa^{-\beta}
+    \exp\!\left(-(\kappa \lambda_c)^2\right),
+    \label{eq:psd}
+\end{equation} where $\kappa = \|\bm{k}\|$ is the radial wavenumber, $\beta \geq 0$ is the \emph{spectral slope}, and $\lambda_c$ is a roll-off scale controlling the correlation length of dominant features. A realization of the field is obtained by drawing random phases $\theta(\bm{k}) \sim \mathcal{U}[0, 2\pi)$, forming a complex spectrum $\hat{h}(\bm{k}) = \sqrt{S(\|\bm{k}\|)} e^{i\theta(\bm{k})}$, and applying the inverse FFT. The field is then normalized to zero mean and unit variance.
+
+The spectral slope controls field character: $\beta = 0$ produces spatially uncorrelated (white) noise with maximum gradient energy; $\beta = 2$ approximates Brownian-motion-like terrain; $\beta = 3.5$ produces very smooth fields with slowly varying gradients. The correlation length $\lambda_c$ (in meters) governs the spatial scale of dominant features, with smaller values producing finely textured maps and larger values producing broad, smoothly varying anomalies.
+
+\subsection{Map Information Metrics}
+
+We define four scalar metrics that capture distinct aspects of map information content:
+
+\textbf{Gradient RMS} ($g_\text{rms}$): the root-mean-square magnitude of the spatial gradient field,
+\begin{equation}
+    g_\text{rms} = \sqrt{\frac{1}{|\mathcal{M}|}
+        \int_\mathcal{M} \|\nabla h(\bm{x})\|^2 \, d\bm{x}}.
+    \label{eq:grms}
+\end{equation} This is the primary proxy for Fisher Information density: locations with high gradient magnitude contribute more information per measurement.
+
+\textbf{Information Index} ($\mathcal{I} \in [0,1]$): the normalized Shannon entropy of the discrete PSD, \begin{equation}
+    \mathcal{I} = -\frac{1}{\ln N}
+        \sum_{\bm{k}} \bar{S}(\bm{k}) \ln \bar{S}(\bm{k}),
+\end{equation} where $\bar{S}$ is the normalized PSD. This index is 0 for a single-frequency sinusoid (all power concentrated at one wavenumber) and approaches 1 for white noise (power uniformly distributed). High $\mathcal{I}$ indicates spectrally rich maps with information at many spatial scales.
+
+\textbf{Correlation Length} ($\lambda_m$): the empirical 1/e decay length of the radially averaged autocorrelation function, computed via the Wiener-Khinchin theorem: \begin{equation}
+    \text{ACF}(r) = \mathcal{F}^{-1}\!\left[\,|H(\bm{k})|^2\right](r).
+\end{equation} The correlation length quantifies the spatial scale of independent information; measurements separated by more than $\lambda_m$ are approximately uncorrelated.
+
+\textbf{Localization Bound} ($b_m$): the single-measurement Cramér-Rao lower bound on position error,\begin{equation}
+    b_m = \frac{\sigma_\text{meas}}{g_\text{rms}}.
+    \label{eq:locbound}
+\end{equation} This is the minimum position uncertainty achievable from a single observation at a location with gradient equal to $g_\text{rms}$.
+
+\subsection{Fisher Information and PCRB Recursion}
+
+For the scalar measurement model~\eqref{eq:meas}, the Fisher Information contributed by a single observation at position $\bm{x}$ is \begin{equation}
+    \mathbf{F}(\bm{x}) = \frac{1}{\sigma_\text{meas}^2}
+        \nabla h(\bm{x}) \, \nabla h(\bm{x})^\top,
+    \label{eq:fim}
+\end{equation} a rank-1 positive semidefinite matrix. Information is concentrated in the gradient direction; measurements taken perpendicular to gradient contours provide no localization benefit in the orthogonal direction. This directional anisotropy motivates trajectory designs that cross gradient contours from multiple azimuths.
+
+The PCRB provides a lower bound on the covariance achievable by any unbiased estimator. Under the random-walk dynamics~\eqref{eq:dynamics}, the information matrix $\mathbf{J}_k = \mathbf{P}_k^{-1}$ satisfies the recursion~\cite{ProbRob} \begin{align}
+    \mathbf{J}_k^\text{pred} &= \left(
+        \mathbf{J}_{k-1}^{-1} + \mathbf{Q}
+    \right)^{-1},
+    \label{eq:pcrb_pred} \\
+    \mathbf{J}_k &= \mathbf{J}_k^\text{pred}
+        + \mathbf{F}(\bm{x}_k),
+    \label{eq:pcrb_update}
+\end{align} initialized with $\mathbf{J}_0 = \sigma_0^{-2}\mathbf{I}_2$. The prediction step~\eqref{eq:pcrb_pred} reflects information loss due to stochastic position drift: process noise ``inflates'' the covariance bound, partially erasing the benefit of prior measurements. The update step~\eqref{eq:pcrb_update} adds the Fisher Information from the measurement at the current waypoint. After $N$ steps, the PCRB covariance bound is $\mathbf{P}_N^\text{PCRB} = \mathbf{J}_N^{-1}$.
+
+We evaluate~\eqref{eq:fim} at the true (nominal) trajectory positions, using bilinear interpolation of the precomputed gradient field. This is the \emph{linearized} PCRB: it assumes the estimator operates near the true position, which may not hold when initial uncertainty greatly exceeds the map correlation length (the ``pre-convergence'' regime). The linearized PCRB is therefore optimistic in highly uncertain scenarios; we quantify this gap against empirical particle filter results in Section~\ref{sec:pcrb_validation}.
+
+\subsection{CEP Computation}
+
+Given the final PCRB covariance $\mathbf{P}_N$, the final CEP is computed via~\eqref{eq:cep}. Because $\mathbf{P}_N$ is generally anisotropic—the PCRB covariance ellipse is elongated in directions of low map gradient—we use the trace of $\mathbf{P}_N$ to obtain the geometric mean axis length. The CEP improvement ratio~\eqref{eq:improvement} spans many orders of magnitude across the parameter space; we therefore work in the log domain throughout, reporting $\log_{10}(\text{CEP}_\text{final})$ and $\log_{10}(\varrho)$.
+
+% ============================================================
+\section{Methodology}
+\label{sec:method}
+% ============================================================
+
+\subsection{Parameter Sweep Design}
+
+We perform a full-factorial sweep over eight parameters spanning the range of practical geophysical anomaly navigation scenarios. Table~\ref{tab:sweep} summarizes the design. The Cartesian product of all discrete levels yields 573,440 unique scenarios; all were processed successfully with no numerical failures.
+
+\begin{table}[!t]
+\caption{Parameter Sweep Configuration}
+\label{tab:sweep}
+\centering
+\begin{tabular}{llrl}
+\toprule
+\textbf{Parameter} & \textbf{Symbol} &
+\textbf{\# Levels} & \textbf{Range} \\
+\midrule
+Initial uncertainty  & $\sigma_0$    & 7 & \SIrange{10}{1000}{\metre} \\
+Vehicle speed        & $v$           & 5 & \SIrange{1}{20}{\metre\per\second} \\
+Trajectory duration  & $T$           & 8 & \SIrange{300}{3600}{\second} \\
+INS drift rate       & $\dot\epsilon$& 4 & \SIrange{0.1}{1.0}{\km\per\hour} \\
+Measurement noise    & $\sigma_\text{meas}$ & 4 & \numrange{0.01}{0.50}\,f.u. \\
+Spectral slope       & $\beta$       & 4 & $[0.7,\ 3.5]$ \\
+Correlation length   & $\lambda_c$   & 4 & \SIrange{300}{4500}{\metre} \\
+Map resolution       & $\Delta x$    & 8 & 1--500\,m/px \\
+\midrule
+\multicolumn{2}{l}{\textbf{Total scenarios}} & \multicolumn{2}{l}{\textbf{573,440}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent
+All maps are generated over a $10 \times \SI{10}{\km}$ extent at the specified resolution, capped at $2048 \times 2048$ pixels to bound memory. The sampling interval is $\Delta t = \SI{1}{\second}$ throughout.
+
+\subsection{Trajectory Geometry}
+
+All scenarios use an \emph{eight-armed star} trajectory: from the map center, the vehicle travels outward along each of eight equally spaced azimuths (separated by $45^\circ$), then returns to center along each arm. This pattern provides uniform azimuthal coverage of gradient directions, which is important for averaging out the anisotropic character of the rank-1 Fisher information~\eqref{eq:fim}. Each arm has length $D = vT / (2 \cdot 8)$ meters; for the fastest scenarios ($v = \SI{20}{\metre\per\second}$, $T = \SI{3600}{\second}$) this reaches $D = \SI{4500}{\metre}$, comparable to the largest correlation lengths tested. Fig.~\ref{fig:scenario} illustrates a representative scenario.\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{fig_scenario_illustration}
+    \caption{Illustration of a representative fixability scenario. The vehicle (star trajectory, white) traverses an $10 \times 10\,\text{km}$ synthetic geophysical map ($\beta = 2.0$, $\lambda_c = 1000\,\text{m}$). The initial position uncertainty (dashed circle, $\sigma_0 = 500\,\text{m}$) is reduced by sequential map-matching measurements. Color encodes normalized field value.}
+    \label{fig:scenario}
+\end{figure}
+
+\subsection{Feature Extraction}
+\label{sec:features}
+
+For each scenario, we extract a nine-dimensional feature vector $\bm{\phi} \in \mathbb{R}^9$ prior to running the PCRB recursion. Features are divided into two groups:
+
+\textbf{Map features} (six): gradient RMS $g_\text{rms}$, information index $\mathcal{I}$, spatial diversity index $\mathcal{D}$, localization index $\mathcal{L}$, localization bound $b_m$ (meters), and measured correlation length $\lambda_m$ (meters). These are computed directly from the map array.
+
+\textbf{Trajectory and sensor features} (three): vehicle speed $v$ (\si{\metre\per\second}), total path length $d = vT$ (meters), and initial uncertainty $\sigma_0$ (meters). These are drawn from the scenario parameters.
+
+We intentionally exclude measurement noise $\sigma_\text{meas}$ as a direct feature, because its effect is captured implicitly through the localization bound $b_m = \sigma_\text{meas}/g_\text{rms}$, which combines sensor quality and map gradient into a single interpretable scalar.
+
+\subsection{Machine Learning Model}
+
+The target variable is $y = \log_{10}(\text{CEP}_\text{final})$, where $\text{CEP}_\text{final}$ is the PCRB-predicted final CEP in meters. The log transform is necessary because $\text{CEP}_\text{final}$ spans more than five orders of magnitude across the parameter space; a linear-scale target would be dominated by extreme outliers. All features are standardized using per-feature mean and standard deviation before model fitting.
+
+We train an XGBoost gradient-boosted tree ensemble with hyperparameters: 500 estimators, maximum tree depth 6, learning rate 0.05, row subsampling fraction 0.8, and histogram-based tree construction for computational efficiency. The dataset is split 80/20 into training and held-out test sets using a random stratified split. We additionally train three quantile regression models targeting the 5th, 50th, and 95th percentiles of the conditional distribution, enabling prediction intervals.
+
+Feature importances are computed using SHAP (SHapley Additive exPlanations) values on the test set, which provide a consistent, theoretically grounded decomposition of the model output into per-feature contributions for each sample.
+
+% ============================================================
+\section{Results}
+\label{sec:results}
+% ============================================================
+
+\subsection{PCRB Rank-Ordering Validation}
+\label{sec:pcrb_validation}
+
+The paper's screening thesis rests on a specific, testable claim: that PCRB improvement ratios \emph{correctly rank-order} scenarios by true fixability, even if their absolute values are optimistic. We verify this with a targeted empirical validation sweep.
+
+\textbf{Validation design.} We run a Bootstrap Particle Filter (SIR, 500 particles, 5~Monte Carlo trials per scenario) over a stratified grid of 144 scenarios: $\sigma_0 \in \{50, 250, 1000\}$~m, $\sigma_\text{meas} \in \{0.01, 0.10, 0.50\}$~f.u., $\beta \in \{0.7, 1.3, 2.0, 3.5\}$, and $\lambda_c \in \{300, 1000, 2500, 4500\}$~m, with all other parameters fixed at representative values ($v = \SI{5}{\metre\per\second}$, $T = \SI{1200}{\second}$, $\Delta x = 25$\,m/px, $\dot\epsilon = \SI{0.5}{\km\per\hour}$). The chosen trajectory places arm length $D = \SI{375}{\metre}$, which exceeds the smallest correlation length ($\lambda_c = \SI{300}{\metre}$), ensuring genuine convergence opportunity for all map types. All 144 scenarios completed without numerical failure.
+
+\textbf{Rank-correlation result.} Fig.~\ref{fig:pf_rank} shows the Spearman rank correlation between $\log_{10}(\varrho_\text{PCRB})$ and $\log_{10}(\varrho_\text{PF})$ across all 144 scenarios. The overall Spearman $\rho = 0.822$ ($p < 10^{-35}$), confirming that PCRB correctly orders scenarios by fixability well above the threshold needed for reliable screening. The correlation is consistent across all three $\sigma_0$ levels ($\rho \in [0.82, 0.88]$), indicating that the rank-ordering property holds irrespective of how large the initial uncertainty is relative to the trajectory extent.
+
+Stratification by measurement noise reveals a physically interpretable gradient: $\rho = 0.82$ for $\sigma_\text{meas} = 0.01$~f.u. (excellent sensor), falling to $\rho = 0.51$ for $\sigma_\text{meas} = 0.50$~f.u. (noisy sensor). High measurement noise degrades filter convergence, introducing stochastic variation in $\varrho_\text{PF}$ that weakens the correlation. In operational contexts, a noisy sensor implies both lower absolute fixability and lower predictive fidelity from the PCRB—a consistent and self-reinforcing signal that the map region should be deprioritized.
+
+\textbf{Absolute optimism.} The PCRB is consistently optimistic in absolute terms: the median ratio $\varrho_\text{PF}/\varrho_\text{PCRB} = 0.20$, meaning the PF typically achieves one-fifth the improvement ratio predicted by the PCRB. This gap is expected from theory—the linearized PCRB assumes the estimator is already near the true position—and does not impair the screening use case, which requires only ordinal accuracy.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{fig_pf_rank_validation}
+    \caption{Spearman rank-correlation scatter between the PCRB-predicted and empirically measured (Bootstrap PF) CEP improvement ratios, over 144 targeted validation scenarios ($v = 5$~m/s, $T = 1200$~s). Color indicates $\sigma_\text{meas}$; marker shape indicates $\sigma_0$. Dashed line: $y = x$ (perfect agreement). Overall $\rho = 0.822$. The PCRB is consistently optimistic (points below the diagonal) but reliably rank-orders scenarios, validating its use for pre-mission screening.}
+    \label{fig:pf_rank}
+\end{figure}
+
+\subsection{Parameter Sensitivity Analysis}
+\label{sec:sensitivity}
+
+Table~\ref{tab:spearman} presents Spearman rank correlations between each input parameter and $\log_{10}(\varrho)$, computed over all 573,440 scenarios. The rank-correlation measure is appropriate here because the relationship between parameters and fixability is highly nonlinear. \begin{table}[!t]
+\caption{Spearman Rank Correlation ($|\rho|$) of Each Parameter with $\log_{10}(\varrho)$ over 573,440 scenarios. All $p < 0.01$.}
+\label{tab:spearman}
+\centering
+\begin{tabular}{lrc}
+\toprule
+\textbf{Parameter} & \textbf{$|\rho|$} & \textbf{Direction} \\
+\midrule
+Initial uncertainty $\sigma_0$    & $0.757$ & Larger $\rightarrow$ more fixable \\
+Measurement noise $\sigma_\text{meas}$ & $0.497$ & Noisier $\rightarrow$ less fixable \\
+Spectral slope $\beta$             & $0.196$ & Smoother $\rightarrow$ less fixable \\
+Correlation length $\lambda_c$     & $0.188$ & Coarser $\rightarrow$ less fixable \\
+Vehicle speed $v$                  & $0.138$ & Faster $\rightarrow$ slightly less fixable \\
+INS drift rate $\dot\epsilon$      & $0.097$ & Worse INS $\rightarrow$ slightly less fixable \\
+Map resolution $\Delta x$          & $0.055$ & Coarser $\rightarrow$ weakly less fixable \\
+Trajectory duration $T$            & $0.004$ & Duration alone: negligible \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent\textbf{Initial uncertainty dominates.} The strongest single predictor is $\sigma_0$ ($|\rho| = 0.757$). This is not a fundamental physical truth but an artifact of the improvement-ratio metric: a larger initial error provides more room for reduction. The mean CEP improvement ratio scales as $\approx 4\times$ per decade of $\sigma_0$: scenarios with $\sigma_0 = \SI{10}{\metre}$ average $40\times$ improvement, while those with $\sigma_0 = \SI{1000}{\metre}$ average nearly $4{,}000\times$. This reflects the fact that the PCRB-predicted final CEP $\text{CEP}_\text{final}$ is largely determined by map and trajectory properties, largely independent of $\sigma_0$ once the filter has converged.
+
+\noindent\textbf{Measurement noise is the critical sensor parameter.} Measurement noise quality ($|\rho| = 0.497$) is the second strongest driver and the most operationally controllable parameter after $\sigma_0$. Moving from an excellent sensor ($\sigma_\text{meas} = 0.01$\,f.u.) to a poor one ($\sigma_\text{meas} = 0.50$\,f.u.) reduces the mean improvement ratio by more than $16\times$. This reflects the quadratic dependence of Fisher Information on $\sigma_\text{meas}^{-1}$ in~\eqref{eq:fim}: a $50\times$ increase in noise reduces information density by a factor of 2,500.
+
+\noindent\textbf{Map parameters are secondary but operationally significant.} Spectral slope ($|\rho| = 0.196$) and correlation length ($|\rho| = 0.188$) have moderate effects. Spectrally rough maps ($\beta = 0.7$) have a gradient RMS approximately $5.3\times$ larger than very smooth maps ($\beta = 3.5$), directly amplifying the per-measurement Fisher Information. Fine-featured maps (small $\lambda_c$) allow more statistically independent measurements per unit path length, increasing the effective number of degrees of freedom. Together, these effects yield a $2.8\times$ difference in mean improvement ratio between the finest and coarsest correlation lengths tested.
+
+Fig.~\ref{fig:marginal} shows marginal effects of each parameter on $\log_{10}(\varrho)$, holding all other parameters at their median values.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{fig_marginal_effects}
+    \caption{Marginal effect of each parameter on the log CEP improvement ratio $\log_{10}(\varrho)$, averaged over all other parameters at their respective medians. Error bars show $\pm1$ standard deviation. Initial uncertainty and measurement noise show the strongest individual effects.}
+    \label{fig:marginal}
+\end{figure}
+
+\subsection{CEP Distribution and Two-Way Interactions}
+
+The CEP improvement ratio spans more than four orders of magnitude across the full parameter space: from a minimum of $1.03\times$ (essentially no benefit) to a maximum of $50{,}811\times$, with a geometric mean of $198\times$ and a median of $201\times$. The distribution is approximately log-normal, motivating the log-domain target in the ML model.
+
+Fig.~\ref{fig:heatmap} shows two representative two-parameter heatmaps of mean $\log_{10}(\varrho)$, illustrating interaction effects. The measurement noise versus spectral slope heatmap reveals a clear interaction: the benefit of a rough map ($\beta = 0.7$) is realized only when the sensor is sufficiently accurate. With $\sigma_\text{meas} = 0.5$\,f.u., even the richest maps provide only modest improvement. The INS drift rate versus measurement noise heatmap shows that sensor quality dominates over INS quality across the full range tested: even a tenfold improvement in INS drift rate ($1.0 \to 0.1$ km/hr) is outweighed by a $5\times$ improvement in sensor noise ($0.5 \to 0.1$\,f.u.).
+
+\begin{figure*}[!t]
+    \centering
+    \begin{minipage}[t]{0.48\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{fig_heatmap_sigmameas_beta}
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{0.48\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{fig_heatmap_drift_sigmameas}
+    \end{minipage}
+    \caption{Two-way heatmaps of mean $\log_{10}(\varrho)$, marginalized over all other parameters. \emph{Left}: measurement noise ($\sigma_\text{meas}$) vs.\ spectral slope ($\beta$). Rough, low-$\beta$ maps provide maximal benefit only when sensor noise is low. \emph{Right}: INS drift rate ($\dot\epsilon$) vs.\ measurement noise ($\sigma_\text{meas}$). Sensor noise is consistently more limiting than INS quality.}
+    \label{fig:heatmap}
+\end{figure*}
+
+Fig.~\ref{fig:cep_scatter} shows the relationship between initial and final CEP across all scenarios. The PCRB final CEP is largely bounded below by the localization bound $b_m = \sigma_\text{meas}/g_\text{rms}$ (shown as a dashed line), confirming the physical interpretation of that metric.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{fig_initial_vs_final_cep}
+    \caption{Initial CEP ($\sigma_0\sqrt{2\ln 2}$) versus PCRB-predicted final CEP across all 573,440 scenarios, colored by measurement noise $\sigma_\text{meas}$. The dashed diagonal represents no improvement ($\varrho = 1$). Scenarios cluster below the diagonal, with the degree of improvement strongly modulated by measurement noise. The localization bound $b_m$ (horizontal dashed lines per noise level) acts as a lower envelope on final CEP.}
+    \label{fig:cep_scatter}
+\end{figure}
+
+\subsection{Machine Learning Model Performance}
+\label{sec:ml}
+
+Table~\ref{tab:ml} summarizes the XGBoost model performance on the held-out test set (20\% of 573,440 scenarios, stratified by $\sigma_0$ and $\sigma_\text{meas}$).
+
+\begin{table}[!t]
+\caption{XGBoost Model Performance on Held-Out Test Set}
+\label{tab:ml}
+\centering
+\begin{tabular}{lc}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrule
+$R^2$ (on $\log_{10}(\text{CEP}_\text{final})$) & $0.956$ \\
+MAE ($\log_{10}$ units) & $0.090$ \\
+Multiplicative error factor ($10^\text{MAE}$) & $1.23\times$ \\
+90th percentile absolute error & $0.18\ \log_{10}$\,units \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent
+These results indicate that the nine-feature predictor explains 95.6\% of the variance in $\log_{10}(\text{CEP}_\text{final})$, with a typical prediction error of $\pm 23\%$ in linear scale. The residual 4.4\% unexplained variance arises from second-order interactions among parameters not captured by the feature set, and from the stochastic variation across different random map realizations at identical parameter settings.
+
+The three quantile regression models provide calibrated prediction intervals: the [5th, 95th] interval contains the true PCRB value in approximately 90\% of test cases, confirming appropriate calibration.
+
+\subsection{Feature Importance and Scaling Law}
+\label{sec:importance}
+
+Fig.~\ref{fig:shap} shows SHAP mean absolute values for each feature, computed on the test set. The two dominant features are initial uncertainty $\sigma_0$ and localization bound $b_m$, which together account for approximately 60\% of total SHAP attribution. The gradient RMS $g_\text{rms}$ and correlation length $\lambda_m$ are the next most important features, confirming the physical interpretation developed in Section~\ref{sec:theory}.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{fig_feature_importance}
+    \caption{SHAP mean absolute feature importance for the XGBoost model predicting $\log_{10}(\text{CEP}_\text{final})$. Features are ordered by importance. Initial uncertainty $\sigma_0$ and localization bound $b_m = \sigma_\text{meas}/g_\text{rms}$ dominate; spectral indices ($\mathcal{I}$, $\mathcal{D}$, $\mathcal{L}$) contribute moderately.}
+    \label{fig:shap}
+\end{figure}
+
+We fit a closed-form power-law scaling model to test whether fixability admits a simple parametric form. Regressing $\log_{10}(\text{CEP}_\text{final})$ against $\log_{10}(\sigma_0)$, $\log_{10}(g_\text{rms})$, and $\log_{10}(d)$ via ordinary least squares yields \begin{equation}
+    \text{CEP}_\text{final} \approx
+        C \cdot \sigma_0^{\,\alpha} \cdot
+        (g_\text{rms} \cdot d)^{\,\gamma},
+    \label{eq:scaling}
+\end{equation} with fitted constants $C = 0.875$, $\alpha = 0.005$, and $\gamma = -0.039$. Both exponents are negligible: $\alpha \approx 0$ confirms that final CEP is nearly independent of initial uncertainty, while the near-zero $\gamma$ shows that the composite $g_\text{rms} \cdot d$ alone cannot predict CEP. The fit achieves $R^2 = 0.006$— essentially no predictive power—confirming that fixability arises from high-dimensional nonlinear interactions that cannot be reduced to a single-variable power law. This failure of the scaling ansatz is the strongest justification for the machine-learning approach.
+
+Fig.~\ref{fig:scaling} visualises the residuals of the power-law fit alongside the XGBoost predictions, making the contrast plain.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{scaling_law}
+    \caption{PCRB-predicted final CEP versus the composite $g_\text{rms} \cdot d$ predictor, colored by spectral slope $\beta$. The power-law fit~\eqref{eq:scaling} (dashed line, $R^2 = 0.006$) is indistinguishable from a constant, illustrating why a nonlinear multi-feature model is necessary.}
+    \label{fig:scaling}
+\end{figure}
+
+\subsection{Feature Ablation}
+\label{sec:ablation}
+
+To identify which features drive model performance, we train four reduced models: map features only (six), trajectory and sensor features only (three), spectral index features only ($\mathcal{I}$, $\mathcal{D}$, $\mathcal{L}$; three), and the full nine-feature model minus the three spectral indices. Results are summarized in Fig.~\ref{fig:ablation}.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{ablation_bar}
+    \caption{Feature ablation study: $R^2$ and MAE on the held-out test set for five feature subsets. Dropping the three spectral indices ($\mathcal{I}$, $\mathcal{D}$, $\mathcal{L}$) from the full model causes no measurable degradation, while removing all map features or all trajectory features causes large losses.}
+    \label{fig:ablation}
+\end{figure}
+
+The most striking finding is that dropping the three spectral indices ($\mathcal{I}$, $\mathcal{D}$, $\mathcal{L}$) has essentially zero effect: $R^2$ falls by only $0.00002$ and MAE is unchanged at 0.090. These three information-theoretic descriptors are fully redundant with the three physically grounded map features—gradient RMS $g_\text{rms}$, localization bound $b_m$, and correlation length $\lambda_m$— which already encode the same spectral structure more directly. The spectral indices need not be computed for operational use of the model.
+
+By contrast, removing all map features (retaining only speed, distance, and $\sigma_0$) drops $R^2$ to $0.135$, and removing all trajectory/sensor features (retaining only the six map descriptors) drops $R^2$ to $0.879$. Both groups of features are necessary; neither alone is sufficient.
+
+\subsection{Cross-Validation and Generalization}
+\label{sec:cv}
+
+Table~\ref{tab:cv} reports cross-validation results under both interpolation (random 80/20 splits) and extrapolation (holding out one parameter level entirely) strategies.
+
+\begin{table}[!t]
+\caption{Cross-Validation Performance: Interpolation and Extrapolation}
+\label{tab:cv}
+\centering
+\begin{tabular}{llcc}
+\toprule
+\textbf{Strategy} & \textbf{Holdout} & \textbf{$R^2$} & \textbf{MAE} \\
+\midrule
+Interpolation & Random seed 0 & $0.955$ & $0.090$ \\
+              & Random seed 1 & $0.955$ & $0.090$ \\
+              & Random seed 2 & $0.955$ & $0.090$ \\
+              & Random seed 3 & $0.955$ & $0.090$ \\
+              & Random seed 4 & $0.955$ & $0.090$ \\
+\midrule
+Extrapolation & $\Delta x = 500$\,m/px & $0.941$ & $0.097$ \\
+              & $\beta = 3.5$          & $0.944$ & $0.108$ \\
+              & $\sigma_0 = 1000$\,m   & $0.956$ & $0.090$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\noindent Interpolation performance is highly stable across all five random splits ($R^2 = 0.955$, MAE $= 0.090$), confirming that the model is not sensitive to the specific train/test partition.
+
+Extrapolation reveals two moderate weaknesses. Withholding the coarsest resolution ($\Delta x = 500$\,m/px) reduces $R^2$ to $0.941$ and raises MAE to $0.097$: at this resolution the map is severely undersampled relative to the correlation length, creating conditions not well-represented by finer-resolution training data. Withholding the smoothest spectral slope ($\beta = 3.5$) produces a similar degradation ($R^2 = 0.944$, MAE $= 0.108$): very smooth maps have gradient RMS values near the bottom of the training distribution, and the model extrapolates less confidently there. Neither degradation is catastrophic, but practitioners applying the model to coarse-resolution or very smooth maps should treat predictions with additional uncertainty. Withholding the largest initial uncertainty ($\sigma_0 = 1000$\,m) causes no measurable degradation ($R^2 = 0.956$), confirming that the model generalises well across the full tested range of $\sigma_0$.
+
+Fig.~\ref{fig:cv} summarises interpolation versus extrapolation $R^2$ across all holdout conditions.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{crossval_bar}
+    \caption{Cross-validation $R^2$ for interpolation (random splits, left group) and extrapolation (single-level holdout, right group). Interpolation is stable; extrapolation degrades moderately for the coarsest resolution and smoothest spectral slope.}
+    \label{fig:cv}
+\end{figure}
+
+\subsection{Quantile Calibration}
+\label{sec:quantile}
+
+Fig.~\ref{fig:quantile} shows the quantile regression predictions alongside empirical coverage. The [5th, 95th] prediction interval is well-calibrated across the full range of final CEP values, with empirical coverage close to the nominal 90\% in each CEP bin. Slight under-coverage (${\approx}85\%$) is observed at the lowest CEP values (best-fixability scenarios), where the model is mildly over-confident; this is the region dominated by the $\Delta x = 500$\,m and $\beta = 3.5$ extrapolation conditions identified above.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{quantile_coverage_by_bin}
+    \caption{Empirical coverage of the [5th, 95th] prediction interval across bins of predicted $\text{CEP}_\text{final}$. Dashed line marks the nominal 90\% level. Coverage is well-calibrated across most of the operating range, with slight under-coverage at the lowest (best-fixability) CEP values.}
+    \label{fig:quantile}
+\end{figure}
+
+\subsection{Spatial Fixability Prediction on Real Terrain}
+\label{sec:real_terrain_maps}
+
+To demonstrate operational applicability we apply the trained model to real terrain using SRTM1 elevation data~\cite{farr2007srtm} downloaded directly from the NASA/USGS AWS Skadi archive.
+Three locations are selected to span the full range of expected fixability: Big Sur (California coast, rugged), the Austrian Alps (high-relief mountain terrain), and the Libyan Sahara (flat desert).
+For each location a \SI{50}{\km} $\times$ \SI{50}{\km} patch is extracted, void-filled, and normalized to zero mean and unit variance at the native SRTM1 resolution ($\Delta x \approx \SI{30}{\m}$).
+
+Fig.~\ref{fig:diag_bigsur}--\ref{fig:diag_sahara} show three diagnostic overlays for each site: hillshade, log-scale gradient magnitude (proportional to per-measurement Fisher Information), and the per-pixel single-measurement localization bound $b = \sigma_\text{meas}/|\nabla h|$.
+These capture the spatial heterogeneity of fixability potential within each patch—information that is lost when a single scalar metric is computed for the entire tile.
+
+\begin{figure}[!t]
+    \centering
+    \begin{minipage}[t]{0.32\columnwidth}
+        \includegraphics[width=\linewidth]{big-sur_hillshade}
+    \end{minipage}\hfill
+    \begin{minipage}[t]{0.32\columnwidth}
+        \includegraphics[width=\linewidth]{big-sur_gradient}
+    \end{minipage}\hfill
+    \begin{minipage}[t]{0.32\columnwidth}
+        \includegraphics[width=\linewidth]{big-sur_localization_bound}
+    \end{minipage}
+    \caption{Big Sur, CA (\SI{50}{\km}$\times$\SI{50}{\km}, $\Delta x = \SI{30}{\m}$).
+             \emph{Left}: hillshade.
+             \emph{Center}: log gradient magnitude $\log_{10}|\nabla h|$ (plasma colormap; brighter = more Fisher Information per measurement).
+             \emph{Right}: single-measurement localization bound $b = \sigma_\text{meas}/|\nabla h|$ (green = small error, red = large).
+             Rugged coastal terrain provides dense, spatially varied gradient energy.}
+    \label{fig:diag_bigsur}
+\end{figure}
+
+\begin{figure}[!t]
+    \centering
+    \begin{minipage}[t]{0.32\columnwidth}
+        \includegraphics[width=\linewidth]{alps_hillshade}
+    \end{minipage}\hfill
+    \begin{minipage}[t]{0.32\columnwidth}
+        \includegraphics[width=\linewidth]{alps_gradient}
+    \end{minipage}\hfill
+    \begin{minipage}[t]{0.32\columnwidth}
+        \includegraphics[width=\linewidth]{alps_localization_bound}
+    \end{minipage}
+    \caption{Austrian Alps (\SI{50}{\km}$\times$\SI{50}{\km}, $\Delta x \approx \SI{23}{\m}$).
+             Panels as in Fig.~\ref{fig:diag_bigsur}.
+             High-relief ridges concentrate gradient energy along narrow bands; inter-ridge valleys exhibit markedly higher localization bounds.}
+    \label{fig:diag_alps}
+\end{figure}
+
+\begin{figure}[!t]
+    \centering
+    \begin{minipage}[t]{0.32\columnwidth}
+        \includegraphics[width=\linewidth]{sahara_hillshade}
+    \end{minipage}\hfill
+    \begin{minipage}[t]{0.32\columnwidth}
+        \includegraphics[width=\linewidth]{sahara_gradient}
+    \end{minipage}\hfill
+    \begin{minipage}[t]{0.32\columnwidth}
+        \includegraphics[width=\linewidth]{sahara_localization_bound}
+    \end{minipage}
+    \caption{Sahara desert, Libya (\SI{50}{\km}$\times$\SI{50}{\km}, $\Delta x \approx \SI{30}{\m}$).
+             Panels as in Fig.~\ref{fig:diag_bigsur}.
+             Near-zero gradients over sand plains yield localization bounds exceeding \SI{1}{\km}; geophysical terrain aiding is ineffective in this region.}
+    \label{fig:diag_sahara}
+\end{figure}
+
+Fig.~\ref{fig:maps_real} shows the predicted fixability CEP across each patch for a representative scenario ($v = \SI{5}{\metre\per\second}$, $T = \SI{600}{\second}$, $\sigma_0 = \SI{500}{\metre}$), computed via the sliding-window raster procedure described in Section~\ref{sec:features}.
+At each grid point a local sub-patch sized to match the star-trajectory arm length ($D = vT/16 = \SI{187.5}{\metre}$) is extracted, normalized, and passed through the feature pipeline and trained model.
+The spatial CEP maps reveal sub-patch fixability heterogeneity that is invisible to single-tile summary statistics: within Big Sur, predicted CEP spans nearly two orders of magnitude between ridge crests and offshore shelf; within the Sahara, the model correctly identifies localized dune structures as the only viable aiding regions.
+
+\begin{figure*}[!t]
+    \centering
+    \begin{minipage}[t]{0.32\linewidth}
+        \includegraphics[width=\linewidth]{big-sur_fixability_T600_sigma500_v5}
+    \end{minipage}\hfill
+    \begin{minipage}[t]{0.32\linewidth}
+        \includegraphics[width=\linewidth]{alps_fixability_T600_sigma500_v5}
+    \end{minipage}\hfill
+    \begin{minipage}[t]{0.32\linewidth}
+        \includegraphics[width=\linewidth]{sahara_fixability_T600_sigma500_v5}
+    \end{minipage}
+    \caption{Spatial fixability maps on real SRTM terrain ($v = \SI{5}{\m\per\s}$, $T = \SI{600}{\s}$, $\sigma_0 = \SI{500}{\m}$).
+             Color encodes predicted CEP (green = good fix, red = poor fix); white contours mark selected CEP thresholds.
+             Hillshade is shown as background.
+             \emph{Left}: Big Sur, CA.
+             \emph{Center}: Austrian Alps.
+             \emph{Right}: Libyan Sahara.
+             The rugged sites yield predicted CEPs below \SI{10}{\m} in steep terrain, while the desert site predicts CEP exceeding \SI{500}{\m} across most of the patch.}
+    \label{fig:maps_real}
+\end{figure*}
+
+% ============================================================
+\section{Discussion}
+\label{sec:discussion}
+% ============================================================
+
+\subsection{Physical Interpretation of Dominant Factors}
+
+The finding that initial uncertainty $\sigma_0$ is the strongest predictor of the improvement \emph{ratio} $\varrho$ requires careful interpretation. It does not mean that $\sigma_0$ has a large causal effect on how well the navigator converges; rather, it reflects that the PCRB-predicted final CEP is approximately independent of initial uncertainty (for $\sigma_0$ much larger than $b_m$), while the denominator of $\varrho$ directly contains $\sigma_0$. In operational terms, the practically important question is not ``how large is $\varrho$?'' but ``what is the predicted $\text{CEP}_\text{final}$?''—which the model directly predicts with $R^2 = 0.956$.
+
+The dominance of $\sigma_\text{meas}$ over INS drift rate ($|\rho| = 0.497$ vs.\ $0.097$) has a clear physical basis. Measurement noise enters the Fisher Information quadratically ($\mathbf{F} \propto \sigma_\text{meas}^{-2}$), while INS drift affects the process noise covariance $\mathbf{Q}$ which enters the PCRB prediction step. For the drift rates tested (0.1–1.0 km/hr), the information accumulated over a typical trajectory ($d \geq \SI{1000}{\metre}$) far exceeds the process noise inflation, so INS quality has only a secondary effect on final CEP. This suggests that investment in geophysical sensor quality (lower $\sigma_\text{meas}$) yields greater fixability improvement than investment in INS quality for this application.
+
+\subsection{Information Saturation}
+
+A notable feature of the results is the existence of an \emph{information saturation} regime. When the star trajectory arm length $D$ exceeds the map correlation length $\lambda_c$, each return to center retraverses areas that have already been measured, contributing diminishing additional information. The marginal effect of trajectory duration becomes flat (Spearman $|\rho| = 0.004$ for $T$ alone) once arm lengths exceed correlation length—additional time at high speed provides no meaningful information gain. This saturation criterion ($D \geq \lambda_c$) provides a principled rule for trajectory design: the arm length should be matched to the dominant feature scale of the map.
+
+\subsection{INS--Sensor Trade-off}
+
+Fig.~\ref{fig:sensor_tradeoff} illustrates the trade-off between INS drift rate and measurement noise, which has direct implications for system design. For high-quality sensors ($\sigma_\text{meas} \leq 0.05$\,f.u.), the INS drift rate becomes a limiting factor: a $4\times$ improvement in INS quality from 1.0 to 0.25 km/hr doubles the mean improvement ratio. For low-quality sensors ($\sigma_\text{meas} \geq 0.5$\,f.u.), INS quality is essentially irrelevant because the measurement noise floor limits achievable fixability regardless of accumulated drift.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{fig_ins_sensor_tradeoff}
+    \caption{Mean CEP improvement ratio as a function of INS drift rate for each measurement noise level $\sigma_\text{meas}$, averaged over all other parameters. For high-quality sensors (low $\sigma_\text{meas}$), INS quality is a meaningful driver. For noisy sensors, INS quality is secondary.}
+    \label{fig:sensor_tradeoff}
+\end{figure}
+
+\subsection{Operational Screening Protocol}
+
+The trained model enables a practical pre-mission screening workflow:
+
+\begin{enumerate}
+    \item \emph{Extract map features}: compute $g_\text{rms}$, $\lambda_m$, $\mathcal{I}$, $\mathcal{D}$, $\mathcal{L}$, and $b_m$ from the candidate map region. Feature computation takes $\mathcal{O}(n^2 \log n)$ operations for an $n\times n$ map tile.
+    \item \emph{Define scenario parameters}: specify $v$, $d = vT$, and $\sigma_0$ from the mission plan.
+    \item \emph{Predict fixability}: evaluate $f(\bm{\phi}) = \hat{\text{CEP}}_\text{final}$ using the trained model (sub-millisecond).
+    \item \emph{Apply threshold}: if $\hat{\text{CEP}}_\text{final} \leq \text{CEP}_\text{req}$, the region is classified as fixable; otherwise, consider an alternative trajectory or accept reduced navigation accuracy.
+\end{enumerate}
+
+Because the model provides calibrated prediction intervals, mission planners can use the 95th-percentile quantile model to identify cases where fixability is predicted with high confidence, and the 5th-percentile model to assess best-case scenarios.
+
+\subsection{Map Resolution and Flag Conditions}
+
+We note that map resolution ($\Delta x$) has the weakest direct effect on fixability ($\rho = -0.05$), but its effect is nonlinear and bounded. At coarse resolution ($\Delta x \geq \lambda_c / 2$), the map is undersampled and gradient estimates are degraded; at fine resolution ($\Delta x \leq 5$\,m), the map may be inconsistent with the spatial smoothness of the underlying geophysical field. In both cases, the gradient RMS computed from the map may not accurately represent the true field gradient, and fixability predictions should be treated with additional caution. The pipeline tracks these conditions as flag bits in the output; Fig.~\ref{fig:flags} illustrates the parameter space regions where map size caps or correlation clamping are applied.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\columnwidth]{fig_flag_atlas}
+    \caption{Parameter space atlas indicating regions where map generation constraints are active. Blue: map size capped at $2048 \times 2048$ pixels. Orange: correlation length clamped to map extent. These conditions can introduce systematic bias in gradient RMS estimates; predictions in flagged regions should be interpreted with additional uncertainty.}
+    \label{fig:flags}
+\end{figure}
+
+\subsection{Limitations}
+
+Several simplifications in our model merit discussion:
+
+\textbf{2-D horizontal dynamics}: The state vector contains only 2-D position. A full strapdown INS model includes six degrees of freedom (position, velocity, attitude) with coupled error growth. The random-walk approximation is accurate for short time horizons ($T \leq \SI{3600}{\second}$) but underestimates drift at longer durations where velocity errors accumulate.
+
+\textbf{Synthetic maps}: All maps are statistically isotropic power-law fields. Real geophysical maps exhibit non-stationary statistics, localized structures (faults, anomalies, canyons), and spatially varying correlation properties that are not captured by global PSD parameters. A predictor trained on synthetic maps may be systematically over-optimistic when applied to featureless or heterogeneous real terrain—a distribution shift we plan to quantify in future work using SRTM terrain data~\cite{farr2007srtm} and the WDMAM~\cite{wdmam}.
+
+\textbf{Single scalar field}: We model a single geophysical channel. In practice, terrain, magnetic, and gravity measurements can be fused, providing complementary gradient information (e.g., gravity gradients are insensitive to heading whereas magnetic anomalies are not). Multi-field fusion is expected to increase fixability, particularly in regions where one field is uninformative.
+
+\textbf{Linearized PCRB}: The PCRB evaluated at the true position is an optimistic bound that assumes the estimator has already converged. When $\sigma_0$ greatly exceeds $\lambda_m$, the filter may fail to converge (the ``kidnapped robot'' regime~\cite{ProbRob}), and the true achievable performance may be much worse than the PCRB predicts. Our particle filter validation (Section~\ref{sec:pcrb_validation}) confirms that the PCRB is indeed loose in this regime.
+
+\textbf{Gaussian measurement noise}: Real geophysical sensors exhibit non-Gaussian artifacts including magnetic storm contamination, diurnal variations, platform magnetic interference, and altimeter bias drift. These effects are not modeled.
+
+\subsection{Future Work}
+
+Immediate extensions include: (i) real-terrain validation using SRTM1~\cite{farr2007srtm}, EGM2008~\cite{EGM2008}, and WDMAM~\cite{wdmam} map tiles, with correction factors derived from per-region model error statistics; (ii) extension to 3-DOF kinematics with full strapdown INS error propagation using the strapdown-rs library~\cite{strapdown-rs}; (iii) multi-field fixability combining terrain, magnetic, and gravity in a single vector measurement; and (iv) integration with the MEMS-Nav dataset~\cite{mems-nav-dataset} for end-to-end filter performance validation.
+
+% ============================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ============================================================
+
+We have presented a comprehensive framework for predicting geophysical anomaly navigation fixability a priori, without executing Monte Carlo simulations. Over 573,440 synthetic scenarios spanning eight parameter dimensions, the PCRB improvement ratio ranges from $1.03\times$ to more than $50{,}000\times$, with a log-normal distribution having geometric mean $\approx 200\times$. Initial position uncertainty is the strongest predictor of the improvement ratio, while measurement noise is the dominant operationally controllable driver of absolute final CEP, outweighing INS quality by approximately $6\times$ in Spearman correlation magnitude.
+
+A nine-feature XGBoost model predicts the PCRB-implied final CEP with $R^2 = 0.956$ and mean absolute error of 0.090 $\log_{10}$ units ($\approx 23\%$ multiplicative), enabling sub-millisecond pre-mission screening. SHAP attribution confirms that localization bound and gradient RMS are the leading map-side predictors, consistent with Fisher Information theory. The learned model is available as a practical tool for geophysical anomaly navigation system design and operational planning.
+
+The PCRB, while consistently optimistic relative to empirical particle filter performance, tracks relative fixability faithfully across the parameter space: high-PCRB regions are genuinely more exploitable than low-PCRB regions, making the predictor useful for comparative ranking of candidate trajectories and map regions. Extension to real geophysical terrain, full 3-D INS error dynamics, and multi-field fusion remain as important directions for future work.
+
+% ============================================================
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+% ============================================================
+
+\end{document}

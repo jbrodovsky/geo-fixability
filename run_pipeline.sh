@@ -31,12 +31,12 @@ VAL_OUTDIR="data/validation"
 # ── Step 1: Unified parameter sweep ────────────────────────────────────────
 echo ""
 echo "=== [1/9] Unified parameter sweep ==="
-uv run run-sweep --config sweep_config.yaml "$@"
+# uv run run-sweep --config sweep_config.yaml "$@"
 
 # ── Step 2: PF experiment sweep ─────────────────────────────────────────────
 echo ""
 echo "=== [2/9] Particle Filter experiment ==="
-uv run run-pf-experiment --config sweep_config.yaml "$@"
+# uv run run-pf-experiment --config sweep_config.yaml "$@"
 
 # ── Step 3: Q-validation figure ─────────────────────────────────────────────
 echo ""
@@ -46,7 +46,7 @@ uv run python src/geo_fixability/scripts/plot_q_validation.py
 # ── Step 4: PF results figures ───────────────────────────────────────────────
 echo ""
 echo "=== [4/9] PF results figures ==="
-uv run plot-pf-results
+# uv run plot-pf-results
 
 # ── Step 5: Publication figures ──────────────────────────────────────────────
 echo ""
@@ -98,6 +98,15 @@ uv run analyze-results predict-presets \
     --model "${ANALYSIS_MODEL}" \
     --outdir "${PRED_OUTDIR}" \
     --plot-slices
+
+# ── Step 7b: Spatial fixability maps (all presets) ───────────────────────────
+echo ""
+echo "=== [7b/9] Spatial fixability maps ==="
+uv run analyze-results map-presets \
+    --model "${ANALYSIS_MODEL}" \
+    --outdir "${PRED_OUTDIR}" \
+    --duration 600 \
+    --speeds 2 5 10 20
 
 # ── Step 8: Real-terrain validation ──────────────────────────────────────────
 echo ""

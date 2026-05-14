@@ -1,0 +1,18 @@
+{
+  "features": [
+    "gradient_rms",
+    "information_index",
+    "spatial_diversity_index",
+    "localization_index",
+    "localization_bound_m",
+    "correlation_length_m",
+    "speed_m_s",
+    "total_distance_m",
+    "sigma_init_m"
+  ],
+  "target": "pcrb_cep_final_m",
+  "target_transform": "log10",
+  "model_type": "xgb",
+  "r2_test": 0.9557224834972823,
+  "mae_test_log10": 0.08970697799232749
+}

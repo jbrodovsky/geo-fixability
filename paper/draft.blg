@@ -1,0 +1,59 @@
+This is BibTeX, Version 0.99d (TeX Live 2025/dev/Debian)
+Capacity: max_strings=200000, hash_size=200000, hash_prime=170003
+The top-level auxiliary file: draft.aux
+The style file: IEEEtran.bst
+Reallocated singl_function (elt_size=4) to 100 items from 50.
+Reallocated singl_function (elt_size=4) to 100 items from 50.
+Reallocated singl_function (elt_size=4) to 100 items from 50.
+Reallocated wiz_functions (elt_size=4) to 6000 items from 3000.
+Reallocated singl_function (elt_size=4) to 100 items from 50.
+Database file #1: references.bib
+-- IEEEtran.bst version 1.14 (2015/08/26) by Michael Shell.
+-- http://www.michaelshell.org/tex/ieeetran/bibtex/
+-- See the "IEEEtran_bst_HOWTO.pdf" manual for usage information.
+Warning--empty journal in tercom_performance
+Warning--empty journal in sitan2
+
+Done.
+You've used 29 entries,
+            4087 wiz_defined-function locations,
+            1010 strings with 13889 characters,
+and the built_in function-call counts, 23526 in all, are:
+= -- 1925
+> -- 604
+< -- 202
++ -- 333
+- -- 108
+* -- 1159
+:= -- 3540
+add.period$ -- 61
+call.type$ -- 29
+change.case$ -- 30
+chr.to.int$ -- 441
+cite$ -- 31
+duplicate$ -- 1664
+empty$ -- 1784
+format.name$ -- 133
+if$ -- 5479
+int.to.chr$ -- 0
+int.to.str$ -- 29
+missing$ -- 297
+newline$ -- 128
+num.names$ -- 29
+pop$ -- 660
+preamble$ -- 1
+purify$ -- 0
+quote$ -- 2
+skip$ -- 1828
+stack$ -- 0
+substring$ -- 1075
+swap$ -- 1400
+text.length$ -- 55
+text.prefix$ -- 0
+top$ -- 5
+type$ -- 29
+warning$ -- 2
+while$ -- 99
+width$ -- 31
+write$ -- 333
+(There were 2 warnings)

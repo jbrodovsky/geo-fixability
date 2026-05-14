@@ -1,0 +1,167 @@
+\relax 
+\citation{smith_agencies_2025}
+\citation{humphreys2008,tippenhauer2011}
+\citation{tercom_performance,boozer1988TAN}
+\citation{canciani2016absolute,canciani2017airborne}
+\citation{tyren1982magnetic}
+\citation{jircitano1991gravity}
+\citation{gravnav}
+\citation{gustafsson2002,anom-pf}
+\citation{ProbRob}
+\@writefile{toc}{\contentsline {section}{\numberline {I}Introduction}{1}{}\protected@file@percent }
+\newlabel{sec:intro}{{I}{1}{}{section.1}{}}
+\citation{tercom_performance,boozer1988TAN,baker1977terrain}
+\citation{sitan1,sitan2,sitan3}
+\citation{zhao2015TAN_PF}
+\citation{wdmam}
+\citation{canciani2016absolute,canciani2017airborne}
+\citation{magnav,donovan2012}
+\citation{EGM2008}
+\citation{jircitano1991gravity}
+\citation{gravnav}
+\citation{gustafsson2002,ProbRob}
+\citation{wang2016particle}
+\citation{ANONSEN2007106}
+\citation{anom-ukf,anom-pf}
+\citation{mems-nav-dataset}
+\citation{ProbRob}
+\citation{Lucido1998Segmentation}
+\@writefile{toc}{\contentsline {section}{\numberline {II}Related Work}{2}{}\protected@file@percent }
+\newlabel{sec:related}{{II}{2}{}{section.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-A}}Terrain-Aided Navigation}{2}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-B}}Magnetic and Gravity Anomaly Navigation}{2}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-C}}Particle Filters for Map-Matching}{2}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-D}}Performance Bounds and Map Quality}{2}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {III}Problem Formulation}{2}{}\protected@file@percent }
+\newlabel{sec:problem}{{III}{2}{}{section.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-A}}System Model}{2}{}\protected@file@percent }
+\citation{strapdown-rs}
+\newlabel{eq:dynamics}{{2}{3}{}{equation.2}{}}
+\newlabel{eq:meas}{{3}{3}{}{equation.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-B}}Performance Metric}{3}{}\protected@file@percent }
+\newlabel{eq:cep}{{4}{3}{}{equation.4}{}}
+\newlabel{eq:improvement}{{5}{3}{}{equation.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-C}}The Fixability Prediction Problem}{3}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {IV}Theoretical Framework}{3}{}\protected@file@percent }
+\newlabel{sec:theory}{{IV}{3}{}{section.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-A}}Synthetic Map Generation}{3}{}\protected@file@percent }
+\newlabel{sec:mapgen}{{\mbox  {IV-A}}{3}{}{subsection.4.1}{}}
+\newlabel{eq:psd}{{7}{3}{}{equation.7}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-B}}Map Information Metrics}{3}{}\protected@file@percent }
+\newlabel{eq:grms}{{8}{3}{}{equation.8}{}}
+\citation{ProbRob}
+\newlabel{eq:locbound}{{11}{4}{}{equation.11}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-C}}Fisher Information and PCRB Recursion}{4}{}\protected@file@percent }
+\newlabel{eq:fim}{{12}{4}{}{equation.12}{}}
+\newlabel{eq:pcrb_pred}{{13}{4}{}{equation.13}{}}
+\newlabel{eq:pcrb_update}{{14}{4}{}{equation.14}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-D}}CEP Computation}{4}{}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {I}{\ignorespaces Parameter Sweep Configuration}}{4}{}\protected@file@percent }
+\newlabel{tab:sweep}{{I}{4}{}{table.1}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Illustration of a representative fixability scenario. The vehicle (star trajectory, white) traverses an $10 \times 10\,\text  {km}$ synthetic geophysical map ($\beta = 2.0$, $\lambda _c = 1000\,\text  {m}$). The initial position uncertainty (dashed circle, $\sigma _0 = 500\,\text  {m}$) is reduced by sequential map-matching measurements. Color encodes normalized field value.}}{4}{}\protected@file@percent }
+\newlabel{fig:scenario}{{1}{4}{}{figure.1}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {V}Methodology}{4}{}\protected@file@percent }
+\newlabel{sec:method}{{V}{4}{}{section.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-A}}Parameter Sweep Design}{4}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-B}}Trajectory Geometry}{4}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-C}}Feature Extraction}{5}{}\protected@file@percent }
+\newlabel{sec:features}{{\mbox  {V-C}}{5}{}{subsection.5.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-D}}Machine Learning Model}{5}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {VI}Results}{5}{}\protected@file@percent }
+\newlabel{sec:results}{{VI}{5}{}{section.6}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-A}}PCRB Rank-Ordering Validation}{5}{}\protected@file@percent }
+\newlabel{sec:pcrb_validation}{{\mbox  {VI-A}}{5}{}{subsection.6.1}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Spearman rank-correlation scatter between the PCRB-predicted and empirically measured (Bootstrap PF) CEP improvement ratios, over 144 targeted validation scenarios ($v = 5$~m/s, $T = 1200$~s). Color indicates $\sigma _\text  {meas}$; marker shape indicates $\sigma _0$. Dashed line: $y = x$ (perfect agreement). Overall $\rho = 0.822$. The PCRB is consistently optimistic (points below the diagonal) but reliably rank-orders scenarios, validating its use for pre-mission screening.}}{5}{}\protected@file@percent }
+\newlabel{fig:pf_rank}{{2}{5}{}{figure.2}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {II}{\ignorespaces Spearman Rank Correlation ($|\rho |$) of Each Parameter with $\log _{10}(\varrho )$ over 573,440 scenarios. All $p < 0.01$.}}{6}{}\protected@file@percent }
+\newlabel{tab:spearman}{{II}{6}{}{table.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-B}}Parameter Sensitivity Analysis}{6}{}\protected@file@percent }
+\newlabel{sec:sensitivity}{{\mbox  {VI-B}}{6}{}{subsection.6.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-C}}CEP Distribution and Two-Way Interactions}{6}{}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Marginal effect of each parameter on the log CEP improvement ratio $\log _{10}(\varrho )$, averaged over all other parameters at their respective medians. Error bars show $\pm 1$ standard deviation. Initial uncertainty and measurement noise show the strongest individual effects.}}{6}{}\protected@file@percent }
+\newlabel{fig:marginal}{{3}{6}{}{figure.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-D}}Machine Learning Model Performance}{6}{}\protected@file@percent }
+\newlabel{sec:ml}{{\mbox  {VI-D}}{6}{}{subsection.6.4}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces Two-way heatmaps of mean $\log _{10}(\varrho )$, marginalized over all other parameters. \emph  {Left}: measurement noise ($\sigma _\text  {meas}$) vs.\ spectral slope ($\beta $). Rough, low-$\beta $ maps provide maximal benefit only when sensor noise is low. \emph  {Right}: INS drift rate ($\dot  \epsilon $) vs.\ measurement noise ($\sigma _\text  {meas}$). Sensor noise is consistently more limiting than INS quality.}}{7}{}\protected@file@percent }
+\newlabel{fig:heatmap}{{4}{7}{}{figure.4}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {5}{\ignorespaces Initial CEP ($\sigma _0\sqrt  {2\ln 2}$) versus PCRB-predicted final CEP across all 573,440 scenarios, colored by measurement noise $\sigma _\text  {meas}$. The dashed diagonal represents no improvement ($\varrho = 1$). Scenarios cluster below the diagonal, with the degree of improvement strongly modulated by measurement noise. The localization bound $b_m$ (horizontal dashed lines per noise level) acts as a lower envelope on final CEP.}}{7}{}\protected@file@percent }
+\newlabel{fig:cep_scatter}{{5}{7}{}{figure.5}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {III}{\ignorespaces XGBoost Model Performance on Held-Out Test Set}}{7}{}\protected@file@percent }
+\newlabel{tab:ml}{{III}{7}{}{table.3}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {6}{\ignorespaces SHAP mean absolute feature importance for the XGBoost model predicting $\log _{10}(\text  {CEP}_\text  {final})$. Features are ordered by importance. Initial uncertainty $\sigma _0$ and localization bound $b_m = \sigma _\text  {meas}/g_\text  {rms}$ dominate; spectral indices ($\mathcal  {I}$, $\mathcal  {D}$, $\mathcal  {L}$) contribute moderately.}}{7}{}\protected@file@percent }
+\newlabel{fig:shap}{{6}{7}{}{figure.6}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-E}}Feature Importance and Scaling Law}{7}{}\protected@file@percent }
+\newlabel{sec:importance}{{\mbox  {VI-E}}{7}{}{subsection.6.5}{}}
+\newlabel{eq:scaling}{{15}{7}{}{equation.15}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {7}{\ignorespaces PCRB-predicted final CEP versus the composite $g_\text  {rms} \cdot d$ predictor, colored by spectral slope $\beta $. The power-law fit~\eqref  {eq:scaling} (dashed line, $R^2 = 0.006$) is indistinguishable from a constant, illustrating why a nonlinear multi-feature model is necessary.}}{8}{}\protected@file@percent }
+\newlabel{fig:scaling}{{7}{8}{}{figure.7}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {8}{\ignorespaces Feature ablation study: $R^2$ and MAE on the held-out test set for five feature subsets. Dropping the three spectral indices ($\mathcal  {I}$, $\mathcal  {D}$, $\mathcal  {L}$) from the full model causes no measurable degradation, while removing all map features or all trajectory features causes large losses.}}{8}{}\protected@file@percent }
+\newlabel{fig:ablation}{{8}{8}{}{figure.8}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-F}}Feature Ablation}{8}{}\protected@file@percent }
+\newlabel{sec:ablation}{{\mbox  {VI-F}}{8}{}{subsection.6.6}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {IV}{\ignorespaces Cross-Validation Performance: Interpolation and Extrapolation}}{8}{}\protected@file@percent }
+\newlabel{tab:cv}{{IV}{8}{}{table.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-G}}Cross-Validation and Generalization}{8}{}\protected@file@percent }
+\newlabel{sec:cv}{{\mbox  {VI-G}}{8}{}{subsection.6.7}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-H}}Quantile Calibration}{8}{}\protected@file@percent }
+\newlabel{sec:quantile}{{\mbox  {VI-H}}{8}{}{subsection.6.8}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {9}{\ignorespaces Cross-validation $R^2$ for interpolation (random splits, left group) and extrapolation (single-level holdout, right group). Interpolation is stable; extrapolation degrades moderately for the coarsest resolution and smoothest spectral slope.}}{9}{}\protected@file@percent }
+\newlabel{fig:cv}{{9}{9}{}{figure.9}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {10}{\ignorespaces Empirical coverage of the [5th, 95th] prediction interval across bins of predicted $\text  {CEP}_\text  {final}$. Dashed line marks the nominal 90\% level. Coverage is well-calibrated across most of the operating range, with slight under-coverage at the lowest (best-fixability) CEP values.}}{9}{}\protected@file@percent }
+\newlabel{fig:quantile}{{10}{9}{}{figure.10}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {VII}Discussion}{9}{}\protected@file@percent }
+\newlabel{sec:discussion}{{VII}{9}{}{section.7}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VII-A}}Physical Interpretation of Dominant Factors}{9}{}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {11}{\ignorespaces Mean CEP improvement ratio as a function of INS drift rate for each measurement noise level $\sigma _\text  {meas}$, averaged over all other parameters. For high-quality sensors (low $\sigma _\text  {meas}$), INS quality is a meaningful driver. For noisy sensors, INS quality is secondary.}}{9}{}\protected@file@percent }
+\newlabel{fig:sensor_tradeoff}{{11}{9}{}{figure.11}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VII-B}}Information Saturation}{9}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VII-C}}INS--Sensor Trade-off}{9}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VII-D}}Operational Screening Protocol}{9}{}\protected@file@percent }
+\citation{farr2007srtm}
+\citation{wdmam}
+\citation{ProbRob}
+\citation{farr2007srtm}
+\citation{EGM2008}
+\citation{wdmam}
+\citation{strapdown-rs}
+\citation{mems-nav-dataset}
+\@writefile{lof}{\contentsline {figure}{\numberline {12}{\ignorespaces Parameter space atlas indicating regions where map generation constraints are active. Blue: map size capped at $2048 \times 2048$ pixels. Orange: correlation length clamped to map extent. These conditions can introduce systematic bias in gradient RMS estimates; predictions in flagged regions should be interpreted with additional uncertainty.}}{10}{}\protected@file@percent }
+\newlabel{fig:flags}{{12}{10}{}{figure.12}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VII-E}}Map Resolution and Flag Conditions}{10}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VII-F}}Limitations}{10}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VII-G}}Future Work}{10}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {VIII}Conclusion}{10}{}\protected@file@percent }
+\newlabel{sec:conclusion}{{VIII}{10}{}{section.8}{}}
+\bibstyle{IEEEtran}
+\bibdata{references}
+\bibcite{smith_agencies_2025}{1}
+\bibcite{humphreys2008}{2}
+\bibcite{tippenhauer2011}{3}
+\bibcite{tercom_performance}{4}
+\bibcite{boozer1988TAN}{5}
+\bibcite{canciani2016absolute}{6}
+\bibcite{canciani2017airborne}{7}
+\bibcite{tyren1982magnetic}{8}
+\bibcite{jircitano1991gravity}{9}
+\bibcite{gravnav}{10}
+\bibcite{gustafsson2002}{11}
+\bibcite{anom-pf}{12}
+\bibcite{ProbRob}{13}
+\bibcite{baker1977terrain}{14}
+\bibcite{sitan1}{15}
+\bibcite{sitan2}{16}
+\bibcite{sitan3}{17}
+\bibcite{zhao2015TAN_PF}{18}
+\bibcite{wdmam}{19}
+\bibcite{magnav}{20}
+\bibcite{donovan2012}{21}
+\bibcite{EGM2008}{22}
+\bibcite{wang2016particle}{23}
+\bibcite{ANONSEN2007106}{24}
+\bibcite{anom-ukf}{25}
+\bibcite{mems-nav-dataset}{26}
+\bibcite{Lucido1998Segmentation}{27}
+\bibcite{strapdown-rs}{28}
+\bibcite{farr2007srtm}{29}
+\@writefile{toc}{\contentsline {section}{References}{11}{}\protected@file@percent }
+\gdef \@abspage@last{11}
