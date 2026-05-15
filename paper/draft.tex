@@ -555,22 +555,22 @@ These capture the spatial heterogeneity of fixability potential within each patc
     \label{fig:diag_sahara}
 \end{figure}
 
-Fig.~\ref{fig:maps_real} shows the predicted fixability CEP across each patch for a representative scenario ($v = \SI{5}{\metre\per\second}$, $T = \SI{600}{\second}$, $\sigma_0 = \SI{500}{\metre}$), computed via the sliding-window raster procedure described in Section~\ref{sec:features}.
-At each grid point a local sub-patch sized to match the star-trajectory arm length ($D = vT/16 = \SI{187.5}{\metre}$) is extracted, normalized, and passed through the feature pipeline and trained model.
+Fig.~\ref{fig:maps_real} shows the predicted fixability CEP across each patch for a representative scenario ($v = \SI{10}{\metre\per\second}$, $T = \SI{600}{\second}$, $\sigma_0 = \SI{500}{\metre}$), computed via the sliding-window raster procedure described in Section~\ref{sec:features}.
+At each grid point a local sub-patch sized to match the star-trajectory arm length ($D = vT/16 = \SI{375}{\metre}$) is extracted, normalized, and passed through the feature pipeline and trained model.
 The spatial CEP maps reveal sub-patch fixability heterogeneity that is invisible to single-tile summary statistics: within Big Sur, predicted CEP spans nearly two orders of magnitude between ridge crests and offshore shelf; within the Sahara, the model correctly identifies localized dune structures as the only viable aiding regions.
 
 \begin{figure*}[!t]
     \centering
     \begin{minipage}[t]{0.32\linewidth}
-        \includegraphics[width=\linewidth]{big-sur_fixability_T600_sigma500_v5}
+        \includegraphics[width=\linewidth]{big-sur_fixability_T600_sigma500_v10}
     \end{minipage}\hfill
     \begin{minipage}[t]{0.32\linewidth}
-        \includegraphics[width=\linewidth]{alps_fixability_T600_sigma500_v5}
+        \includegraphics[width=\linewidth]{alps_fixability_T600_sigma500_v10}
     \end{minipage}\hfill
     \begin{minipage}[t]{0.32\linewidth}
-        \includegraphics[width=\linewidth]{sahara_fixability_T600_sigma500_v5}
+        \includegraphics[width=\linewidth]{sahara_fixability_T600_sigma500_v10}
     \end{minipage}
-    \caption{Spatial fixability maps on real SRTM terrain ($v = \SI{5}{\m\per\s}$, $T = \SI{600}{\s}$, $\sigma_0 = \SI{500}{\m}$).
+    \caption{Spatial fixability maps on real SRTM terrain ($v = \SI{10}{\m\per\s}$, $T = \SI{600}{\s}$, $\sigma_0 = \SI{500}{\m}$).
              Color encodes predicted CEP (green = good fix, red = poor fix); white contours mark selected CEP thresholds.
              Hillshade is shown as background.
              \emph{Left}: Big Sur, CA.
