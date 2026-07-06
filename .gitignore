@@ -3,3 +3,9 @@ __pycache__
 *.pyc
 *.pyo
 *.pyd
+paper/draft.aux
+paper/draft.bbl
+paper/draft.fdb_latexmk
+paper/draft.fls
+paper/draft.log
+paper/draft.synctex.gz
