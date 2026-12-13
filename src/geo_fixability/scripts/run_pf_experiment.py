@@ -154,6 +154,15 @@ def _pf_result_record(
         "pf_n_eff_min": pf_mc_result.get("n_eff_min", float("nan")) if pf_mc_result else float("nan"),
         "pf_pos_unc_std_final_m": pf_pos_unc_std_final,
         "pf_vs_pcrb_ratio": pf_vs_pcrb,
+        # --- PF accuracy diagnostics (error vs. truth) ---
+        "pf_rmse_final_m": pf_mc_result.get("rmse_final_m", float("nan")) if pf_mc_result else float("nan"),
+        "pf_cep_empirical_final_m": pf_mc_result.get("cep_empirical_final_m", float("nan")) if pf_mc_result else float("nan"),
+        "pf_nees_final": pf_mc_result.get("nees_final_mean", float("nan")) if pf_mc_result else float("nan"),
+        "pf_convergence_rate": pf_mc_result.get("convergence_rate", float("nan")) if pf_mc_result else float("nan"),
+        "pf_reported_cep_final_m": (
+            float(np.sqrt(max(np.trace(pf_mc_result["P_trajectory_mean"][-1]) / 2.0, 0.0)) * np.sqrt(2 * np.log(2)))
+            if pf_mc_result else float("nan")
+        ),
         # --- Status ---
         "status": status,
     }
@@ -192,6 +201,7 @@ def _run_single_pf_config(args: tuple) -> tuple[int, dict, str | None]:
         n_particles,
         n_mc,
         seed,
+        roughening,
     ) = args
 
     D = speed * duration / (2.0 * n_arms)
@@ -268,9 +278,12 @@ def _run_single_pf_config(args: tuple) -> tuple[int, dict, str | None]:
             n_mc=n_mc,
             n_particles=n_particles,
             base_seed=seed + idx * 1000,
+            roughening=roughening,
+            convergence_radius_m=max(3.0 * float(np.sqrt(np.trace(P_pcrb[-1]))), dx_val),
         )
 
-        pf_metrics = navigation_improvement(pf_mc_result["P_trajectory_mean"])
+        # Primary accuracy: empirical MSE vs. truth across MC runs (bounded by PCRB).
+        pf_metrics = navigation_improvement(pf_mc_result["mse_trajectory"])
         pf_metrics = {k: v for k, v in pf_metrics.items() if not isinstance(v, np.ndarray)}
 
         rec = _pf_result_record(
@@ -356,6 +369,7 @@ def run_pf_experiment(
     outdir: str = "data/experiments",
     save: bool = True,
     n_workers: int | None = None,
+    roughening: float = 0.0,
 ) -> list[dict]:
     """
     Sweep trajectory and map parameters, computing both PCRB and Particle Filter
@@ -465,7 +479,7 @@ def run_pf_experiment(
         work_args.append((
             idx, n_total, speed, duration, beta, corr_len_m_val, dx_val, sigma_init,
             extent_km, max_D, n_arms, dt, sigma_meas, sigma_v,
-            sigma_a, Q, drift_rate, n_particles, n_mc, seed,
+            sigma_a, Q, drift_rate, n_particles, n_mc, seed, roughening,
         ))
 
     results_by_idx: dict[int, dict] = {}
@@ -709,7 +723,16 @@ def main() -> None:
         ),
     )
 
+    parser.add_argument(
+        "--roughening",
+        type=float,
+        default=None,
+        help="Post-resampling jitter as a fraction of particle std per axis (default 0 = off).",
+    )
     args = parser.parse_args()
+    import sys as _sys
+    args.n_particles_set = any(a.startswith("--n-particles") for a in _sys.argv[1:])
+    args.n_mc_set = any(a.startswith("--n-mc") for a in _sys.argv[1:])
 
     # Configure logging (console + optional file)
     log_file = args.log_file
@@ -746,9 +769,11 @@ def main() -> None:
         sigma_inits = sweep.get("sigma_init")
         ins_drift_rates = sweep.get("ins_drift_rate")
         sigma_meas_values = sweep.get("sigma_meas")
-        n_particles = fixed.get("n_particles", args.n_particles)
-        n_mc = fixed.get("n_mc", args.n_mc)
-        n_workers = fixed.get("n_workers", args.workers)
+        # Explicit CLI values override the config file.
+        n_particles = args.n_particles if args.n_particles_set else fixed.get("n_particles", args.n_particles)
+        n_mc = args.n_mc if args.n_mc_set else fixed.get("n_mc", args.n_mc)
+        n_workers = args.workers if args.workers is not None else fixed.get("n_workers")
+        roughening = args.roughening if args.roughening is not None else fixed.get("roughening", 0.0)
     else:
         speeds = args.speeds
         durations = args.durations
@@ -761,6 +786,7 @@ def main() -> None:
         n_particles = args.n_particles
         n_mc = args.n_mc
         n_workers = args.workers
+        roughening = args.roughening or 0.0
 
     run_pf_experiment(
         speeds=speeds,
@@ -778,6 +804,7 @@ def main() -> None:
         outdir=args.outdir,
         save=not args.no_save,
         n_workers=n_workers,
+        roughening=roughening,
     )
 
 

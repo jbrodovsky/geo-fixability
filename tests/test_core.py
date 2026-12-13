@@ -194,7 +194,7 @@ def test_navigation_improvement_ratio_ge_1():
 # filtering.py — particle_filter
 # ---------------------------------------------------------------------------
 
-_EXPECTED_PF_KEYS = {"P_trajectory", "mean_trajectory", "pos_uncertainty", "n_eff"}
+_EXPECTED_PF_KEYS = {"P_trajectory", "mean_trajectory", "error_trajectory", "pos_uncertainty", "n_eff"}
 
 
 def test_particle_filter_output_keys():
@@ -462,3 +462,43 @@ def test_all_trajectories_compatible_with_pcrb():
     for pos, times in patterns:
         P_traj = pcrb_trajectory(pos, field, dx, sigma_meas, P_init, Q)
         assert P_traj.shape == (len(pos), 2, 2)
+
+
+# ---------------------------------------------------------------------------
+# PF accuracy metrics (issue #11)
+# ---------------------------------------------------------------------------
+
+def _linear_gaussian_case():
+    """Planar field h = a*x + b*y: the PCRB equals the Kalman MSE exactly."""
+    n, dx = 401, 10.0
+    c = (np.arange(n) - n // 2) * dx
+    X, Y = np.meshgrid(c, c)
+    field = 0.01 * X + 0.004 * Y            # field units; gradient constant
+    t = np.arange(200.0)
+    pos = np.stack([5.0 * t - 500.0, np.zeros_like(t)], axis=1)
+    P0 = np.eye(2) * 30.0 ** 2
+    Q = np.eye(2) * 0.5 ** 2
+    return pos, t, field, dx, 0.5, P0, Q
+
+
+def test_pf_error_trajectory_is_estimate_minus_truth():
+    pos, t, field, dx, sm, P0, Q = _linear_gaussian_case()
+    r = particle_filter(pos, t, field, dx, sm, P0, Q, n_particles=300, seed=1)
+    np.testing.assert_allclose(r["error_trajectory"], r["mean_trajectory"] - pos)
+    # Prior is no longer centred on truth.
+    assert np.linalg.norm(r["error_trajectory"][0]) > 0.0
+
+
+def test_pf_mse_not_below_pcrb_linear_gaussian():
+    """Empirical MSE over MC runs must not beat the PCRB (within MC tolerance)."""
+    from geo_fixability.filtering import run_pf_mc
+    pos, t, field, dx, sm, P0, Q = _linear_gaussian_case()
+    P_pcrb = pcrb_trajectory(pos, field, dx, sm, P0, Q)
+    mc = run_pf_mc(pos, t, field, dx, sm, P0, Q, n_mc=60, n_particles=1000,
+                   base_seed=7, convergence_radius_m=50.0)
+    ratio = np.trace(mc["mse_trajectory"][-1]) / np.trace(P_pcrb[-1])
+    assert ratio > 0.6, ratio      # chi-square MC noise with 60 runs
+    assert ratio < 2.0, ratio      # PF should be near-efficient here
+    assert 0.0 <= mc["convergence_rate"] <= 1.0
+    assert np.isfinite(mc["nees_final_mean"])
+    np.testing.assert_allclose(mc["mse_trajectory"][0], P0)

@@ -389,7 +389,9 @@ def _run_scenario_inner(
             n_particles=params.n_particles,
             base_seed=params.seed,
         )
-        pf_nav = navigation_improvement(pf_mc["P_trajectory_mean"])
+        # Accuracy from MC error vs. truth (bounded by the PCRB), not the
+        # filter's reported particle spread.
+        pf_nav = navigation_improvement(pf_mc["mse_trajectory"])
         pf_final_cep = float(pf_nav["cep_final_m"])
         pf_improvement_ratio = float(pf_nav["cep_improvement_ratio"])
         pf_n_eff_mean = float(pf_mc["n_eff_mean"])
