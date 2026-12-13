@@ -1,0 +1,30 @@
+# pf_validation_config.yaml
+# Targeted PF rank-correlation validation grid.
+#
+# Design rationale:
+#   - sigma_init: 3 levels spanning the convergence/non-convergence boundary
+#   - sigma_meas: 3 levels covering good/medium/poor sensor quality
+#   - beta:       all 4 spectral slopes from the main sweep
+#   - correlation_length: all 4 scales from the main sweep
+#   - speed=5 m/s, duration=1200s → arm length D = 5×1200/16 = 375 m
+#     (crosses λ_c=300m, providing genuine convergence opportunity)
+#   - dx=25 m/px, ins_drift_rate=0.1388 m/s (0.5 km/hr): fixed at mid-range
+#
+# Total: 3 × 3 × 4 × 4 × 1 × 1 × 1 × 1 = 144 scenarios
+# Estimated runtime: ~2 minutes on 10 workers (500 particles, 5 MC trials each)
+
+pf_verification:
+  sweep:
+    sigma_init:         [50, 250, 1000]
+    speed:              [5]
+    duration:           [1200]
+    ins_drift_rate:     [0.1388]
+    sigma_meas:         [0.01, 0.1, 0.5]
+    beta:               [0.7, 1.3, 2.0, 3.5]
+    correlation_length: [300, 1000, 2500, 4500]
+    dx:                 [25]
+
+  fixed:
+    n_particles: 500
+    n_mc: 5
+    n_workers: 10

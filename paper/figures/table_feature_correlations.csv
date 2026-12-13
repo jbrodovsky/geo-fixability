@@ -1,0 +1,9 @@
+Parameter,N values,Min,Max,Spearman |ρ|,p-value
+$\sigma_0$ [m],7,10,1000,0.757,0.00e+00
+Speed [m/s],5,1,20,0.138,0.00e+00
+Duration [s],8,300,3600,0.004,1.41e-03
+INS drift [m/s],4,0.02778,0.2778,0.097,0.00e+00
+$\sigma_\mathrm{meas}$ [f.u.],4,0.01,0.5,0.497,0.00e+00
+$\beta$ (spectral slope),4,0.7,3.5,0.196,0.00e+00
+$\lambda_c$ [m],4,300,4500,0.188,0.00e+00
+$\Delta x$ [m/px],8,1,500,0.055,0.00e+00

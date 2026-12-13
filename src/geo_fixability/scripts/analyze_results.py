@@ -296,6 +296,7 @@ _ABLATION_GROUPS: dict[str, list[str]] = {
         "gradient_rms", "localization_bound_m", "correlation_length_m",
         "speed_m_s", "total_distance_m", "sigma_init_m",
     ],
+    "all_9_plus_sigma_meas": ALL_FEATURES + ["sigma_meas"],
 }
 
 
@@ -1048,26 +1049,16 @@ def _fixability_raster(
     return cep, rows, cols
 
 
-def cmd_map(args: argparse.Namespace) -> None:
-    """Generate spatial fixability maps overlaid on terrain hillshade."""
-    from geo_fixability.terrain import load_terrain_patch
-
-    outdir = Path(args.outdir)
-    outdir.mkdir(parents=True, exist_ok=True)
-    pipe = _load_model(args.model)
-    print(f"Loaded model from {args.model}")
-
-    # Load terrain ─────────────────────────────────────────────────────────
-    if args.preset:
-        lat, lon, label = PRESETS[args.preset]
-        terrain, dx = load_terrain_patch(lat, lon, size_km=args.size_km)
-        terrain_name = args.preset
-    else:
-        terrain = _load_terrain_file(args.terrain)
-        dx = args.dx
-        terrain_name = Path(args.terrain).stem
-        label = terrain_name
-
+def _run_map(
+    terrain: np.ndarray,
+    dx: float,
+    label: str,
+    terrain_name: str,
+    args: argparse.Namespace,
+    pipe,
+    outdir: Path,
+) -> None:
+    """Generate and save spatial fixability maps for a single terrain patch."""
     ny, nx = terrain.shape
     x_max_km = nx * dx / 1000.0
     y_max_km = ny * dx / 1000.0
@@ -1090,9 +1081,8 @@ def cmd_map(args: argparse.Namespace) -> None:
     shade = _hillshade(terrain)
     grad_mag, loc_bound = _analytical_maps(terrain, dx=dx, sigma_meas=args.sigma_meas)
 
-    # ── Combined terrain diagnostics (3-panel: hillshade + gradient + CRB) ─
-    def _decorate(ax: plt.Axes, title: str) -> None:
-        ax.set_title(title, fontsize=9)
+    # ── Terrain diagnostics (three separate figures) ──────────────────────────
+    def _decorate(ax: plt.Axes) -> None:
         ax.set_xticks(xtick_px, xtick_lbl)
         ax.set_yticks(ytick_px, ytick_lbl)
         ax.set_xlabel("East (km)", fontsize=8)
@@ -1103,42 +1093,50 @@ def cmd_map(args: argparse.Namespace) -> None:
     lb_log = np.log10(np.clip(loc_bound, 0.1, 1e5))
     vmin_lb, vmax_lb = float(np.nanmin(lb_log)), float(np.nanmax(lb_log))
 
-    fig, axes = plt.subplots(1, 3, figsize=(18, 5), dpi=150)
+    # Hillshade
+    fig, ax = plt.subplots(figsize=(6, 5), dpi=150)
+    ax.imshow(shade, cmap="gray", aspect="equal")
+    _decorate(ax)
+    fig.tight_layout()
+    p = outdir / f"{terrain_name}_hillshade.png"
+    fig.savefig(p, dpi=150)
+    plt.close(fig)
+    print(f"Saved {p}")
 
-    axes[0].imshow(shade, cmap="gray", aspect="equal")
-    _decorate(axes[0], f"Hillshade — {label}  (dx={dx:.0f} m)")
+    # Gradient magnitude
+    fig, ax = plt.subplots(figsize=(6, 5), dpi=150)
+    ax.imshow(shade, cmap="gray", aspect="equal", alpha=0.45)
+    im = ax.imshow(gm_log, cmap="plasma", aspect="equal", alpha=0.75)
+    cb = plt.colorbar(im, ax=ax, shrink=0.85, pad=0.02)
+    cb.set_label("log₁₀ |∇h| (f.u./m)", fontsize=8)
+    _decorate(ax)
+    fig.tight_layout()
+    p = outdir / f"{terrain_name}_gradient.png"
+    fig.savefig(p, dpi=150)
+    plt.close(fig)
+    print(f"Saved {p}")
 
-    axes[1].imshow(shade, cmap="gray", aspect="equal", alpha=0.45)
-    im2 = axes[1].imshow(gm_log, cmap="plasma", aspect="equal", alpha=0.75)
-    cb2 = plt.colorbar(im2, ax=axes[1], shrink=0.85, pad=0.02)
-    cb2.set_label("log₁₀ |∇h| (f.u./m)", fontsize=8)
-    _decorate(axes[1], f"Gradient magnitude — {label}")
-
-    axes[2].imshow(shade, cmap="gray", aspect="equal", alpha=0.45)
-    im3 = axes[2].imshow(lb_log, cmap="RdYlGn_r", aspect="equal", alpha=0.75,
-                         vmin=vmin_lb, vmax=vmax_lb)
-    cb3 = plt.colorbar(im3, ax=axes[2], shrink=0.85, pad=0.02)
+    # Localization bound (CRB)
+    fig, ax = plt.subplots(figsize=(6, 5), dpi=150)
+    ax.imshow(shade, cmap="gray", aspect="equal", alpha=0.45)
+    im = ax.imshow(lb_log, cmap="RdYlGn_r", aspect="equal", alpha=0.75,
+                   vmin=vmin_lb, vmax=vmax_lb)
+    cb = plt.colorbar(im, ax=ax, shrink=0.85, pad=0.02)
     tick_m = [t for t in [1, 5, 10, 50, 100, 500, 1000, 5000]
               if vmin_lb <= np.log10(t) <= vmax_lb]
     if tick_m:
-        cb3.set_ticks(np.log10(tick_m))
-        cb3.set_ticklabels([f"{t} m" for t in tick_m])
-    cb3.set_label("Single-meas. CRB position error (m)", fontsize=8)
-    _decorate(axes[2], f"Localization bound — {label}")
-
+        cb.set_ticks(np.log10(tick_m))
+        cb.set_ticklabels([f"{t} m" for t in tick_m])
+    cb.set_label("Single-meas. CRB position error (m)", fontsize=8)
+    _decorate(ax)
     fig.tight_layout()
-    diag_png = outdir / f"{terrain_name}_diagnostics.png"
-    fig.savefig(diag_png, dpi=150)
+    p = outdir / f"{terrain_name}_localization_bound.png"
+    fig.savefig(p, dpi=150)
     plt.close(fig)
-    print(f"Saved {diag_png}")
+    print(f"Saved {p}")
 
-    # ── Per-speed CEP prediction maps (multi-panel, one panel per speed) ─
+    # ── Per-speed CEP prediction maps (one figure per speed) ─────────────────
     CEP_CONTOURS = [1, 2, 5, 10, 25, 50, 100, 250, 500]
-
-    n_speeds = len(speeds)
-    all_cep: list[np.ndarray] = []
-    all_row_px: list[np.ndarray] = []
-    all_col_px: list[np.ndarray] = []
 
     for speed in speeds:
         print(f"\nv = {speed:.0f} m/s   T = {duration:.0f} s ...")
@@ -1148,71 +1146,108 @@ def cmd_map(args: argparse.Namespace) -> None:
             pipe=pipe, speed=speed, duration=duration,
             stride_px=args.stride_px, min_window_px=args.min_window_px,
         )
-        all_cep.append(cep)
-        all_row_px.append(row_px_s)
-        all_col_px.append(col_px_s)
 
-    # Shared colour scale across all speeds
-    all_valid = np.concatenate([
-        np.log10(np.clip(c[np.isfinite(c)], 0.1, None)) for c in all_cep if np.any(np.isfinite(c))
-    ])
-    vmin_cep = float(all_valid.min()) if all_valid.size else 0.0
-    vmax_cep = float(all_valid.max()) if all_valid.size else 3.0
-
-    ncols = min(4, n_speeds)
-    nrows = (n_speeds + ncols - 1) // ncols
-    fig, axes = plt.subplots(nrows, ncols, figsize=(6 * ncols, 5 * nrows), dpi=150,
-                             squeeze=False)
-    for k, (speed, cep, row_px_s, col_px_s) in enumerate(
-            zip(speeds, all_cep, all_row_px, all_col_px)):
-        ax = axes[k // ncols][k % ncols]
-        ax.imshow(shade, cmap="gray", aspect="equal")
         log_cep = np.log10(np.where(np.isfinite(cep), np.clip(cep, 0.1, None), np.nan))
-        if np.any(np.isfinite(log_cep)):
-            pcm = ax.pcolormesh(
+        valid = log_cep[np.isfinite(log_cep)]
+        vmin_cep = float(valid.min()) if valid.size else 0.0
+        vmax_cep = float(valid.max()) if valid.size else 3.0
+
+        fig, ax = plt.subplots(figsize=(7, 6), dpi=150)
+        ax.imshow(shade, cmap="gray", aspect="equal")
+        if valid.size:
+            ax.pcolormesh(
                 col_px_s, row_px_s, log_cep,
                 cmap="RdYlGn_r", alpha=0.72, shading="nearest",
                 vmin=vmin_cep, vmax=vmax_cep,
             )
-            shown_ticks = [t for t in CEP_CONTOURS
-                           if vmin_cep < np.log10(t) < vmax_cep]
+            shown_ticks = [t for t in CEP_CONTOURS if vmin_cep < np.log10(t) < vmax_cep]
             if shown_ticks:
                 ax.contour(col_px_s, row_px_s, log_cep,
                            levels=np.log10(shown_ticks),
                            colors="white", linewidths=0.65, alpha=0.8)
+            sm = plt.cm.ScalarMappable(cmap="RdYlGn_r",
+                                       norm=plt.Normalize(vmin=vmin_cep, vmax=vmax_cep))
+            sm.set_array([])
+            cb = fig.colorbar(sm, ax=ax, shrink=0.85, pad=0.02)
+            if shown_ticks:
+                cb.set_ticks(np.log10(shown_ticks))
+                cb.set_ticklabels([f"{t} m" for t in shown_ticks])
+            cb.set_label("Predicted CEP (m)")
         ax.set_xticks(xtick_px, xtick_lbl, fontsize=7)
         ax.set_yticks(ytick_px, ytick_lbl, fontsize=7)
         ax.set_xlabel("East (km)", fontsize=8)
         ax.set_ylabel("South (km)", fontsize=8)
         D_arm = speed * duration / 16.0
         ax.set_title(
-            f"v={speed:.0f} m/s  D={D_arm:.0f} m",
+            f"Predicted fix CEP — {label}\n"
+            f"v={speed:.0f} m/s  T={duration:.0f} s  D={D_arm:.0f} m  σ₀={args.sigma_init:.0f} m",
             fontsize=9,
         )
-    # Hide unused axes
-    for k in range(n_speeds, nrows * ncols):
-        axes[k // ncols][k % ncols].set_visible(False)
-    # Shared colourbar
-    if all_valid.size > 0:
-        sm = plt.cm.ScalarMappable(cmap="RdYlGn_r",
-                                   norm=plt.Normalize(vmin=vmin_cep, vmax=vmax_cep))
-        sm.set_array([])
-        cb = fig.colorbar(sm, ax=axes.ravel().tolist(), shrink=0.6, pad=0.02)
-        shown_ticks = [t for t in CEP_CONTOURS if vmin_cep < np.log10(t) < vmax_cep]
-        if shown_ticks:
-            cb.set_ticks(np.log10(shown_ticks))
-            cb.set_ticklabels([f"{t} m" for t in shown_ticks])
-        cb.set_label("Predicted CEP (m)")
-    fig.suptitle(
-        f"Predicted fix CEP — {label}  T={duration:.0f} s  σ₀={args.sigma_init:.0f} m",
-        fontsize=10,
-    )
-    fig.tight_layout()
-    maps_png = (outdir /
-                f"{terrain_name}_fixability_T{int(duration)}_sigma{int(args.sigma_init)}.png")
-    fig.savefig(maps_png, dpi=150)
-    plt.close(fig)
-    print(f"Saved {maps_png}")
+        fig.tight_layout()
+        maps_png = (outdir /
+                    f"{terrain_name}_fixability_T{int(duration)}_sigma{int(args.sigma_init)}"
+                    f"_v{int(speed)}.png")
+        fig.savefig(maps_png, dpi=150)
+        plt.close(fig)
+        print(f"Saved {maps_png}")
+
+
+def cmd_map(args: argparse.Namespace) -> None:
+    """Generate spatial fixability maps overlaid on terrain hillshade."""
+    from geo_fixability.terrain import load_terrain_patch
+
+    outdir = Path(args.outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    pipe = _load_model(args.model)
+    print(f"Loaded model from {args.model}")
+
+    if args.preset:
+        lat, lon, label = PRESETS[args.preset]
+        terrain, dx = load_terrain_patch(lat, lon, size_km=args.size_km)
+        terrain_name = args.preset
+    else:
+        terrain = _load_terrain_file(args.terrain)
+        dx = args.dx
+        terrain_name = Path(args.terrain).stem
+        label = terrain_name
+
+    _run_map(terrain=terrain, dx=dx, label=label,
+             terrain_name=terrain_name, args=args, pipe=pipe, outdir=outdir)
+
+
+def cmd_map_presets(args: argparse.Namespace) -> None:
+    """Generate spatial fixability maps for all (or selected) named SRTM presets."""
+    from geo_fixability.terrain import load_terrain_patch
+
+    outdir = Path(args.outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    pipe = _load_model(args.model)
+    print(f"Loaded model from {args.model}")
+
+    names = args.presets if args.presets else list(PRESETS.keys())
+    failures: list[str] = []
+
+    for name in names:
+        if name not in PRESETS:
+            print(f"  Unknown preset '{name}' — skipping.")
+            continue
+        lat, lon, label = PRESETS[name]
+        print(f"\n{'='*60}")
+        print(f"  Preset: {name}  ({label})")
+        print(f"{'='*60}")
+        try:
+            terrain, dx = load_terrain_patch(lat, lon, size_km=args.size_km)
+            _run_map(terrain=terrain, dx=dx, label=label,
+                     terrain_name=name, args=args, pipe=pipe, outdir=outdir)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  ERROR for {name}: {exc}")
+            failures.append(name)
+
+    print(f"\n{'='*60}")
+    print(f"Done.  {len(names) - len(failures)}/{len(names)} presets succeeded.")
+    if failures:
+        print(f"Failed: {failures}")
+    print(f"Outputs in: {outdir}")
 
 
 # ---------------------------------------------------------------------------
@@ -1398,6 +1433,53 @@ def main() -> None:
         help="Output directory for plots.",
     )
 
+    # --- map-presets subcommand ---
+    p_map_presets = sub.add_parser(
+        "map-presets",
+        help="Generate spatial fixability maps for all (or selected) named SRTM presets.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    p_map_presets.add_argument(
+        "--presets", nargs="+", choices=list(PRESETS.keys()), default=None,
+        help="Subset of presets to run. Default: all.",
+    )
+    p_map_presets.add_argument(
+        "--size-km", type=float, default=50.0, dest="size_km",
+        help="Patch side length [km] for downloads.",
+    )
+    p_map_presets.add_argument(
+        "--sigma-meas", type=float, default=0.1, dest="sigma_meas",
+        help="Measurement noise std [field units].",
+    )
+    p_map_presets.add_argument(
+        "--sigma-init", type=float, default=500.0, dest="sigma_init",
+        help="Initial position uncertainty 1-sigma [m].",
+    )
+    p_map_presets.add_argument(
+        "--model", default="data/theoretical/analysis/model.pkl",
+        help="Path to trained model pickle.",
+    )
+    p_map_presets.add_argument(
+        "--speeds", nargs="+", type=float, default=None,
+        help="Speeds to map [m/s]. Default: 2 5 10 20",
+    )
+    p_map_presets.add_argument(
+        "--duration", type=float, default=600.0,
+        help="Trajectory duration [s] used for the prediction.",
+    )
+    p_map_presets.add_argument(
+        "--stride-px", type=int, default=None, dest="stride_px",
+        help="Prediction grid stride [px]. Default: patch_px // 4.",
+    )
+    p_map_presets.add_argument(
+        "--min-window-px", type=int, default=64, dest="min_window_px",
+        help="Minimum patch side [px] for spectral metric reliability.",
+    )
+    p_map_presets.add_argument(
+        "--outdir", default="data/predictions",
+        help="Output directory for plots.",
+    )
+
     # --- ablation subcommand ---
     p_ablation = sub.add_parser(
         "ablation",
@@ -1467,6 +1549,8 @@ def main() -> None:
         cmd_predict_presets(args)
     elif args.cmd == "map":
         cmd_map(args)
+    elif args.cmd == "map-presets":
+        cmd_map_presets(args)
     elif args.cmd == "ablation":
         cmd_ablation(args)
     elif args.cmd == "crossval":

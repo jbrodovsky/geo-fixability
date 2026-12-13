@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Build/push the image and submit a sharded Spot run to GCP Batch.
+#
+#   Defaults: GCP_PROJECT=research-384420, GCP_REGION=us-central1, BUCKET=fixability-storage (override via env)
+#   bash infra/gcp/setup.sh            # once
+#   bash infra/gcp/submit.sh sweep_config.yaml 64      # config, number of shards
+#
+# Results land in gs://$BUCKET/runs/<run-id>/shard_*/part_*.csv.gz.
+# Re-submitting with the same RUN_ID resumes: finished chunks are skipped.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+CONFIG=${1:?config path (inside the image, e.g. sweep_config.yaml)}
+NUM_SHARDS=${2:-32}
+: "${GCP_PROJECT:=research-384420}" "${GCP_REGION:=us-central1}" "${BUCKET:=fixability-storage}"
+MACHINE_TYPE=${MACHINE_TYPE:-c2d-standard-16}
+CPU_MILLI=${CPU_MILLI:-16000}
+MEMORY_MIB=${MEMORY_MIB:-60000}
+PARALLELISM=${PARALLELISM:-$NUM_SHARDS}
+SHA=$(git rev-parse --short HEAD)
+RUN_ID=${RUN_ID:-$(basename "$CONFIG" .yaml)-$SHA-$(date +%Y%m%d-%H%M)}
+REPO=${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/geo-fixability
+IMAGE=${REPO}/runner:${SHA}
+SERVICE_ACCOUNT=${SERVICE_ACCOUNT:-geo-fixability-batch@${GCP_PROJECT}.iam.gserviceaccount.com}
+
+if [[ -n "$(git status --porcelain src pyproject.toml uv.lock)" ]]; then
+  echo "Uncommitted changes in src/ or deps; commit first so results map to a SHA." >&2; exit 1
+fi
+
+# Cloud Build needs no local Docker. Tag = short SHA, so each image maps to a commit.
+gcloud artifacts docker images describe "$IMAGE" >/dev/null 2>&1 \
+  || gcloud builds submit --project "$GCP_PROJECT" --region "$GCP_REGION" --tag "$IMAGE" .
+GIT_SHA=$(git rev-parse HEAD)
+
+export GIT_SHA NUM_SHARDS PARALLELISM IMAGE CONFIG RUN_ID BUCKET CPU_MILLI MEMORY_MIB MACHINE_TYPE SERVICE_ACCOUNT
+envsubst < infra/gcp/batch_job.template.json > "/tmp/batch-$RUN_ID.json"
+gcloud batch jobs submit "gf-${RUN_ID,,}" --project "$GCP_PROJECT" --location "$GCP_REGION" \
+  --config "/tmp/batch-$RUN_ID.json"
+echo "Submitted. Output: gs://$BUCKET/runs/$RUN_ID"
+echo "Merge later: gcloud storage cp -r gs://$BUCKET/runs/$RUN_ID runs/ && uv run merge-shards --outdir runs/$RUN_ID"

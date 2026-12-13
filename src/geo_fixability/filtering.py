@@ -121,12 +121,16 @@ def particle_filter(
     n_particles: int = 1000,
     seed: int | None = None,
     resample_threshold: float = 0.5,
+    roughening: float = 0.0,
 ) -> dict[str, np.ndarray]:
     """
     Bootstrap Particle Filter (SIR) for 2D geophysical map-aided navigation.
 
     State: 2D position x = [p_x, p_y] [m].
-    Process: x_k = x_{k-1} + w_k,  w_k ~ N(0, Q).  (random walk, matches PCRB)
+    Process: x_k = x_{k-1} + u_k + w_k,  w_k ~ N(0, Q), where u_k is the
+    INS-measured displacement (random-walk INS error, matches the PCRB).
+    Earlier versions omitted u_k, so a moving vehicle was tracked with a
+    stationary motion model.
     Measurement: z_k = h(x_k) + v_k,  v_k ~ N(0, sigma_meas²).
 
     Parameters
@@ -151,6 +155,11 @@ def particle_filter(
         Random seed for reproducibility. Default None.
     resample_threshold : float
         Resample when N_eff < resample_threshold * n_particles. Default 0.5.
+    roughening : float
+        Roughening (jitter) applied after resampling, as a multiple of the
+        current weighted particle standard deviation per axis. 0 disables it
+        (default, model-matched bootstrap filter). Values of ~0.01-0.1 guard
+        against sample impoverishment when Q is tiny.
 
     Returns
     -------
@@ -159,7 +168,9 @@ def particle_filter(
     ``P_trajectory`` : ndarray, shape (N, 2, 2)
         Weighted sample covariance at each step [m²].
     ``mean_trajectory`` : ndarray, shape (N, 2)
-        Weighted particle mean at each step [m].
+        Weighted particle mean (the estimate) at each step [m].
+    ``error_trajectory`` : ndarray, shape (N, 2)
+        Estimation error ``mean_trajectory - positions_true`` [m].
     ``pos_uncertainty`` : ndarray, shape (N,)
         Positional uncertainty sqrt(trace(P_k)) at each step [m].
     ``n_eff`` : ndarray, shape (N,)
@@ -170,8 +181,16 @@ def particle_filter(
     Measurements are simulated as z_k = h(x_true[k]) + N(0, sigma_meas²),
     so each call to this function produces an independent noise realisation.
 
-    The filter cannot outperform the PCRB; pf_cep_final / pcrb_cep_final >= 1
-    always holds in expectation.
+    The initial estimate is drawn as ``x0_hat ~ N(x_true[0], P_init)`` and the
+    particles are drawn from ``N(x0_hat, P_init)``. Centering the prior on
+    the true position (as earlier versions did) gives the filter information
+    it would not have and biases the error low.
+
+    ``P_trajectory`` is the filter's *reported* uncertainty (particle spread).
+    It is NOT a measure of achieved accuracy: a degenerate filter can report
+    a spread far below the PCRB while its actual error is large. Compare the
+    PCRB against the mean-squared *error* over Monte Carlo runs instead
+    (see :func:`run_pf_mc`). Only that quantity is bounded below by the PCRB.
     """
     rng = np.random.default_rng(seed)
     n_steps = len(positions_true)
@@ -179,11 +198,10 @@ def particle_filter(
     r_var = sigma_meas ** 2
     noise_std = np.sqrt(np.diag(Q))          # (2,) per-axis process noise std
 
-    # --- Initialise particles from prior N(x_true[0], P_init) ---
+    # --- Initial estimate x0_hat ~ N(x_true[0], P_init); particles ~ N(x0_hat, P_init) ---
     L = np.linalg.cholesky(P_init)
-    particles = (
-        positions_true[0] + rng.standard_normal((m, 2)) @ L.T
-    )                                        # (M, 2)
+    x0_hat = positions_true[0] + L @ rng.standard_normal(2)
+    particles = x0_hat + rng.standard_normal((m, 2)) @ L.T   # (M, 2)
     log_w = np.full(m, -np.log(float(m)))   # uniform log-weights
 
     # --- Allocate output arrays ---
@@ -194,14 +212,18 @@ def particle_filter(
 
     # Step 0: record prior (no measurement update yet)
     P_traj[0] = P_init.copy()
-    mean_traj[0] = positions_true[0].copy()
+    mean_traj[0] = x0_hat
     pos_unc[0] = np.sqrt(float(np.trace(P_init)))
     n_eff_arr[0] = float(m)
 
     # --- Main filter loop ---
     for k in range(1, n_steps):
-        # (a) Predict: independent random walk per axis
-        particles += rng.standard_normal((m, 2)) * noise_std
+        # (a) Predict with the INS-measured displacement. The INS reports the
+        #     true displacement corrupted by one realisation of its error
+        #     increment w_k ~ N(0, Q) (the same random-walk error model the
+        #     PCRB assumes); particles add their own process noise on top.
+        u_k = (positions_true[k] - positions_true[k - 1]) + rng.standard_normal(2) * noise_std
+        particles += u_k + rng.standard_normal((m, 2)) * noise_std
 
         # (b) Simulate scalar measurement at the true position
         h_true, _ = _interp_batch(
@@ -253,10 +275,14 @@ def particle_filter(
             indices = _systematic_resample(w, rng)
             particles = particles[indices]
             log_w[:] = -np.log(float(m))
+            if roughening > 0.0:
+                spread = np.sqrt(np.maximum(np.diag(P_k), 0.0))
+                particles += rng.standard_normal((m, 2)) * (roughening * spread)
 
     return {
         "P_trajectory": P_traj,
         "mean_trajectory": mean_traj,
+        "error_trajectory": mean_traj - positions_true,
         "pos_uncertainty": pos_unc,
         "n_eff": n_eff_arr,
     }
@@ -274,6 +300,8 @@ def run_pf_mc(
     n_particles: int = 1000,
     base_seed: int = 0,
     resample_threshold: float = 0.5,
+    roughening: float = 0.0,
+    convergence_radius_m: float | None = None,
 ) -> dict[str, np.ndarray | float | int]:
     """
     Run the Bootstrap Particle Filter multiple times and aggregate statistics.
@@ -297,17 +325,40 @@ def run_pf_mc(
     base_seed : int
         Seeds run from base_seed to base_seed + n_mc - 1. Default 0.
     resample_threshold : float
+    roughening : float
+        See :func:`particle_filter`.
+    convergence_radius_m : float or None
+        A run counts as converged when its final radial error is below this
+        radius [m]. If None, convergence is not evaluated (NaN).
 
     Returns
     -------
     dict with keys:
 
+    ``mse_trajectory`` : ndarray, shape (N, 2, 2)
+        Empirical mean-squared-error matrix ``E[e e^T]`` across MC runs [m²].
+        Step 0 is set to ``P_init`` (the known prior MSE). This is the quantity
+        bounded below by the PCRB; use it for accuracy metrics.
+    ``radial_error_final`` : ndarray, shape (n_mc,)
+        Final radial error ``||e_N||`` of each run [m].
+    ``rmse_final_m`` : float
+        Root-mean-square 2-D error at the final step [m].
+    ``cep_empirical_final_m`` : float
+        Median final radial error across runs [m] (empirical CEP).
+    ``nees_final_mean`` : float
+        Mean normalized estimation error squared at the final step, divided by
+        the state dimension (2). ~1 for a consistent filter; >>1 means the
+        reported spread is overconfident.
+    ``convergence_rate`` : float
+        Fraction of runs with final radial error below
+        ``convergence_radius_m`` (NaN if no radius given).
     ``pos_uncertainty_mean`` : ndarray, shape (N,)
         Mean positional uncertainty across MC runs [m].
     ``pos_uncertainty_std`` : ndarray, shape (N,)
         Std of positional uncertainty across MC runs [m].
     ``P_trajectory_mean`` : ndarray, shape (N, 2, 2)
-        Mean covariance matrix across MC runs [m²].
+        Mean *reported* covariance (particle spread) across MC runs [m²].
+        Diagnostic only; not an accuracy measure.
     ``n_eff_mean`` : float
         Mean effective particle count over all steps and runs.
     ``n_eff_min`` : float
@@ -322,15 +373,41 @@ def run_pf_mc(
             n_particles=n_particles,
             seed=base_seed + i,
             resample_threshold=resample_threshold,
+            roughening=roughening,
         )
         for i in range(n_mc)
     ]
+
+    all_err = np.stack([r["error_trajectory"] for r in runs])       # (n_mc, N, 2)
+    mse_traj = np.einsum("rni,rnj->nij", all_err, all_err) / n_mc     # (N, 2, 2)
+    mse_traj[0] = P_init
+    radial_final = np.linalg.norm(all_err[:, -1, :], axis=1)        # (n_mc,)
+
+    nees = []
+    for r, e in zip(runs, all_err[:, -1, :]):
+        P_f = r["P_trajectory"][-1]
+        try:
+            nees.append(float(e @ np.linalg.solve(P_f, e)) / 2.0)
+        except np.linalg.LinAlgError:
+            nees.append(float("inf"))
+    nees_mean = float(np.mean(nees))
+
+    if convergence_radius_m is None:
+        conv_rate = float("nan")
+    else:
+        conv_rate = float(np.mean(radial_final < convergence_radius_m))
 
     all_pos_unc = np.stack([r["pos_uncertainty"] for r in runs])   # (n_mc, N)
     all_n_eff   = np.stack([r["n_eff"]           for r in runs])   # (n_mc, N)
     all_P_traj  = np.stack([r["P_trajectory"]    for r in runs])   # (n_mc, N, 2, 2)
 
     return {
+        "mse_trajectory":        mse_traj,
+        "radial_error_final":    radial_final,
+        "rmse_final_m":          float(np.sqrt(np.mean(radial_final ** 2))),
+        "cep_empirical_final_m": float(np.median(radial_final)),
+        "nees_final_mean":       nees_mean,
+        "convergence_rate":      conv_rate,
         "pos_uncertainty_mean": all_pos_unc.mean(axis=0),
         "pos_uncertainty_std":  all_pos_unc.std(axis=0),
         "P_trajectory_mean":    all_P_traj.mean(axis=0),
