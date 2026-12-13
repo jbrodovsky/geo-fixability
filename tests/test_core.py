@@ -502,3 +502,36 @@ def test_pf_mse_not_below_pcrb_linear_gaussian():
     assert 0.0 <= mc["convergence_rate"] <= 1.0
     assert np.isfinite(mc["nees_final_mean"])
     np.testing.assert_allclose(mc["mse_trajectory"][0], P0)
+
+
+# ---------------------------------------------------------------------------
+# 4-state INS error model (issue #43)
+# ---------------------------------------------------------------------------
+
+def test_ins4_unaided_pcrb_matches_calibrated_drift():
+    """With no map information the 4-state bound must reproduce the calibrated drift."""
+    from geo_fixability.trajectory import calibrate_sigma_a, ins_error_model
+    rate, T = 0.1388, 3600.0
+    sigma_a, Q2 = calibrate_sigma_a(rate, eval_time=T, n_mc=100)
+    F, Q4 = ins_error_model(sigma_a, 1.0)
+    field = np.zeros((64, 64))
+    pos = np.zeros((int(T) + 1, 2))
+    P0 = np.eye(2) * 1e-6
+    P4 = pcrb_trajectory(pos, field, 10.0, 0.1, P0, Q4, F=F)
+    P2 = pcrb_trajectory(pos, field, 10.0, 0.1, P0, Q2)
+    drift4 = math.sqrt(np.trace(P4[-1]))
+    drift2 = math.sqrt(np.trace(P2[-1]))
+    assert abs(drift4 - rate * T) / (rate * T) < 0.1, drift4
+    assert drift2 < 0.01 * rate * T   # the legacy fixed-Q model barely drifts
+
+
+def test_ins4_pf_mse_near_pcrb_linear_gaussian():
+    from geo_fixability.filtering import run_pf_mc
+    from geo_fixability.trajectory import ins_error_model
+    pos, t, field, dx, sm, P0, _ = _linear_gaussian_case()
+    F, Q4 = ins_error_model(0.02, 1.0)
+    P_pcrb = pcrb_trajectory(pos, field, dx, sm, P0, Q4, F=F)
+    mc = run_pf_mc(pos, t, field, dx, sm, P0, Q4, n_mc=60, n_particles=2000,
+                   base_seed=11, F=F)
+    ratio = np.trace(mc["mse_trajectory"][-1]) / np.trace(P_pcrb[-1])
+    assert 0.6 < ratio < 2.0, ratio

@@ -41,6 +41,7 @@ from geo_fixability.metrics import map_information_content
 from geo_fixability.navigation import navigation_improvement, pcrb_trajectory
 from geo_fixability.trajectory import (
     calibrate_sigma_a,
+    ins_error_model,
     figure8_trajectory,
     lawnmower_trajectory,
     spiral_trajectory,
@@ -109,6 +110,8 @@ class ScenarioParams:
     n_particles: int = 500
     n_pf_mc: int = 5
     pf_roughening: float = 0.0       # post-resampling jitter (fraction of particle std)
+    error_model: str = "ins4"        # "ins4" (4-state INS error, #43) | "fixed_q" (legacy)
+    sigma_v0: float = 0.0            # initial INS velocity-error std [m/s] (ins4 only)
     max_map_npix: int = 2048        # hard cap on field size (pixels per side)
 
 
@@ -359,6 +362,12 @@ def _run_scenario_inner(
     # Step 6 — PCRB
     # ------------------------------------------------------------------
     P_init = params.sigma_init ** 2 * np.eye(2)
+    if params.error_model == "ins4":
+        F_ins, Q = ins_error_model(sigma_a, params.dt)
+    elif params.error_model == "fixed_q":
+        F_ins = None
+    else:
+        raise ValueError(f"unknown error_model {params.error_model!r}")
     P_traj = pcrb_trajectory(
         positions=positions,
         field=field,
@@ -366,6 +375,8 @@ def _run_scenario_inner(
         sigma_meas=params.sigma_meas,
         P_init=P_init,
         Q=Q,
+        F=F_ins,
+        sigma_v0=params.sigma_v0,
     )
     pcrb_nav = navigation_improvement(P_traj)
 
@@ -395,6 +406,8 @@ def _run_scenario_inner(
             n_particles=params.n_particles,
             base_seed=params.seed,
             roughening=params.pf_roughening,
+            F=F_ins,
+            sigma_v0=params.sigma_v0,
             convergence_radius_m=max(3.0 * float(np.sqrt(np.trace(P_traj[-1]))), params.dx),
         )
         # Accuracy from MC error vs. truth (bounded by the PCRB), not the
@@ -431,6 +444,7 @@ def _run_scenario_inner(
         "map_extent_m": map_extent_m,
         "trajectory_type": ttype_used,
         "sigma_a": float(sigma_a),
+        "error_model": params.error_model,
         "map_size_capped": map_size_capped,
         "correlation_clamped": correlation_clamped,
         # Map metrics
