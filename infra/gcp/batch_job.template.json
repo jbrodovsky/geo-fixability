@@ -1,0 +1,40 @@
+{
+  "taskGroups": [
+    {
+      "taskCount": "${NUM_SHARDS}",
+      "parallelism": "${PARALLELISM}",
+      "taskSpec": {
+        "runnables": [
+          {
+            "container": {
+              "imageUri": "${IMAGE}",
+              "commands": [
+                "run-shard",
+                "--config", "${CONFIG}",
+                "--outdir", "/mnt/disks/out/${RUN_ID}"
+              ]
+            },
+            "environment": { "variables": { "GIT_SHA": "${GIT_SHA}" } }
+          }
+        ],
+        "volumes": [
+          { "gcs": { "remotePath": "${BUCKET}/runs" }, "mountPath": "/mnt/disks/out" }
+        ],
+        "computeResource": { "cpuMilli": "${CPU_MILLI}", "memoryMib": "${MEMORY_MIB}" },
+        "maxRetryCount": 4,
+        "maxRunDuration": "86400s",
+        "lifecyclePolicies": [
+          { "action": "RETRY_TASK", "actionCondition": { "exitCodes": [50001] } }
+        ]
+      }
+    }
+  ],
+  "allocationPolicy": {
+    "instances": [
+      { "policy": { "machineType": "${MACHINE_TYPE}", "provisioningModel": "SPOT" } }
+    ],
+    "serviceAccount": { "email": "${SERVICE_ACCOUNT}" }
+  },
+  "labels": { "project": "geo-fixability", "run": "${RUN_ID}" },
+  "logsPolicy": { "destination": "CLOUD_LOGGING" }
+}

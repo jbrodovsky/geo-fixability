@@ -108,6 +108,7 @@ class ScenarioParams:
     run_pf: bool = False
     n_particles: int = 500
     n_pf_mc: int = 5
+    pf_roughening: float = 0.0       # post-resampling jitter (fraction of particle std)
     max_map_npix: int = 2048        # hard cap on field size (pixels per side)
 
 
@@ -243,6 +244,10 @@ def _nan_result(params: ScenarioParams, status: str) -> dict:
         "pf_final_cep_m": _NaN,
         "pf_improvement_ratio": _NaN,
         "pf_n_eff_mean": _NaN,
+        "pf_rmse_final_m": _NaN,
+        "pf_cep_empirical_final_m": _NaN,
+        "pf_nees_final": _NaN,
+        "pf_convergence_rate": _NaN,
         "status": status,
     }
 
@@ -375,6 +380,7 @@ def _run_scenario_inner(
     pf_final_cep = _NaN
     pf_improvement_ratio = _NaN
     pf_n_eff_mean = _NaN
+    pf_extra = {k: _NaN for k in ['pf_rmse_final_m', 'pf_cep_empirical_final_m', 'pf_nees_final', 'pf_convergence_rate']}
 
     if params.run_pf:
         pf_mc = run_pf_mc(
@@ -388,6 +394,8 @@ def _run_scenario_inner(
             n_mc=params.n_pf_mc,
             n_particles=params.n_particles,
             base_seed=params.seed,
+            roughening=params.pf_roughening,
+            convergence_radius_m=max(3.0 * float(np.sqrt(np.trace(P_traj[-1]))), params.dx),
         )
         # Accuracy from MC error vs. truth (bounded by the PCRB), not the
         # filter's reported particle spread.
@@ -395,6 +403,12 @@ def _run_scenario_inner(
         pf_final_cep = float(pf_nav["cep_final_m"])
         pf_improvement_ratio = float(pf_nav["cep_improvement_ratio"])
         pf_n_eff_mean = float(pf_mc["n_eff_mean"])
+        pf_extra = {
+            "pf_rmse_final_m": float(pf_mc["rmse_final_m"]),
+            "pf_cep_empirical_final_m": float(pf_mc["cep_empirical_final_m"]),
+            "pf_nees_final": float(pf_mc["nees_final_mean"]),
+            "pf_convergence_rate": float(pf_mc["convergence_rate"]),
+        }
 
     # ------------------------------------------------------------------
     # Step 9 — Assemble result
@@ -441,6 +455,7 @@ def _run_scenario_inner(
         "pf_final_cep_m": pf_final_cep,
         "pf_improvement_ratio": pf_improvement_ratio,
         "pf_n_eff_mean": pf_n_eff_mean,
+        **pf_extra,
         # Status
         "status": status,
     }
