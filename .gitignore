@@ -9,3 +9,13 @@ paper/draft.fdb_latexmk
 paper/draft.fls
 paper/draft.log
 paper/draft.synctex.gz
+.github
+.claude
+.pytest_cache
+
+# data files
+data/*
+.local_commits.bundle
+.local_worktree.tgz
+paper.zip
+*copy.png

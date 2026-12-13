@@ -296,6 +296,7 @@ _ABLATION_GROUPS: dict[str, list[str]] = {
         "gradient_rms", "localization_bound_m", "correlation_length_m",
         "speed_m_s", "total_distance_m", "sigma_init_m",
     ],
+    "all_9_plus_sigma_meas": ALL_FEATURES + ["sigma_meas"],
 }
 
 
