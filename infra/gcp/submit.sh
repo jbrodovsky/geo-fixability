@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build/push the image and submit a sharded Spot run to GCP Batch.
 #
-#   export GCP_PROJECT=my-project GCP_REGION=us-central1 BUCKET=fixability-storage
+#   Defaults: GCP_PROJECT=research-384420, GCP_REGION=us-central1, BUCKET=fixability-storage (override via env)
 #   bash infra/gcp/setup.sh            # once
 #   bash infra/gcp/submit.sh sweep_config.yaml 64      # config, number of shards
 #
@@ -12,7 +12,7 @@ cd "$(dirname "$0")/../.."
 
 CONFIG=${1:?config path (inside the image, e.g. sweep_config.yaml)}
 NUM_SHARDS=${2:-32}
-: "${GCP_PROJECT:?}" "${GCP_REGION:=us-central1}" "${BUCKET:=fixability-storage}"
+: "${GCP_PROJECT:=research-384420}" "${GCP_REGION:=us-central1}" "${BUCKET:=fixability-storage}"
 MACHINE_TYPE=${MACHINE_TYPE:-c2d-standard-16}
 CPU_MILLI=${CPU_MILLI:-16000}
 MEMORY_MIB=${MEMORY_MIB:-60000}

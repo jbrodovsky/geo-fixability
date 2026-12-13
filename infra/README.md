@@ -32,7 +32,8 @@ One-time, as project owner (enables APIs, creates the Artifact Registry repo, bu
 least-privilege service account):
 
 ```bash
-export GCP_PROJECT=<project-id> GCP_REGION=us-central1 BUCKET=fixability-storage
+# Defaults: GCP_PROJECT=research-384420 ("Research"), GCP_REGION=us-central1, BUCKET=fixability-storage
+# Override any of them with env vars if needed.
 bash infra/gcp/setup.sh
 ```
 

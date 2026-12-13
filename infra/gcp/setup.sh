@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # One-time GCP setup. Run as a project owner:
-#   export GCP_PROJECT=my-project GCP_REGION=us-central1 BUCKET=fixability-storage
+#   Defaults: GCP_PROJECT=research-384420, GCP_REGION=us-central1, BUCKET=fixability-storage (override via env)
 #   bash infra/gcp/setup.sh
 set -euo pipefail
-: "${GCP_PROJECT:?}" "${GCP_REGION:=us-central1}" "${BUCKET:=fixability-storage}"
+: "${GCP_PROJECT:=research-384420}" "${GCP_REGION:=us-central1}" "${BUCKET:=fixability-storage}"
 SA=geo-fixability-batch
 
 gcloud services enable batch.googleapis.com compute.googleapis.com storage.googleapis.com \
