@@ -22,9 +22,15 @@ a synced folder, or a bucket mount):
 for i in 0 1 2 3; do SHARD_INDEX=$i NUM_SHARDS=4 uv run run-shard --config sweep_config.yaml --outdir /data/runs/x --workers 4 & done; wait
 # or with the image
 docker build --build-arg GIT_SHA=$(git rev-parse HEAD) -t geo-fixability .
-docker run --rm -e SHARD_INDEX=0 -e NUM_SHARDS=4 -v /data/runs:/runs geo-fixability \
+docker run --rm --user "$(id -u):$(id -g)" -e SHARD_INDEX=0 -e NUM_SHARDS=4 -v /data/runs:/runs geo-fixability \
   run-shard --config sweep_config.yaml --outdir /runs/x
 ```
+
+Pass `--user "$(id -u):$(id -g)"` on a local bind mount. Without it the container
+writes as root, and a later `uv run merge-shards` on the host fails with
+`PermissionError` when it tries to write `merged.csv.gz`. To clear root-owned
+output from an earlier run without sudo:
+`docker run --rm -v "$PWD/runs:/runs" --entrypoint rm geo-fixability -rf /runs/<dir>`.
 
 ## GCP Batch (Spot)
 
