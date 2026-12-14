@@ -1,0 +1,27 @@
+# Sweep v2 with trajectory families (issues #14, #30): 3DOF kinematic vehicle,
+# turn-rate limited, random initial heading. PCRB only.
+design:
+  type: sobol
+  n: 65536
+  seed: 2027
+  realizations: 4
+  max_map_npix: 2048
+  margin: 1.25
+  trajectory_families: [star, lawnmower, transect, random_waypoints, figure8, dubins]
+  turn_rate_max_deg_s: 10.0
+  continuous:
+    sigma_init:     [10, 2000, log]       # m
+    speed:          [1, 30, log]          # m/s
+    duration:       [300, 3600, log]      # s
+    ins_drift_rate: [0.0139, 0.556, log]  # m/s: 50 m/hr .. 2 km/hr
+    sigma_meas:     [0.005, 1.0, log]     # field units (field has unit variance)
+  discrete:
+    beta:               [0.7, 1.3, 2.0, 2.7, 3.5]
+    correlation_length: [100, 300, 1000, 2500, 4500]   # m
+    dx:                 [5, 10, 25, 50, 100, 250]      # m/px
+fixed:
+  dt: 1.0
+  turn_rate_max_deg_s: 10.0
+  error_model: ins4
+output:
+  outdir: data/sweep_v2

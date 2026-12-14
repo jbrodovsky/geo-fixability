@@ -119,6 +119,12 @@ class ScenarioParams:
     map_npix_fixed: int | None = None  # fixed square map size [px]; same map across scenarios
     realization: int = 0               # map realisation index within a (beta, lambda_c, dx) cell
     star_from_duration: bool = False   # star arm D = speed*duration/16 instead of 0.4*extent
+
+    # 3DOF kinematic vehicle (#30). vehicle_model="3dof" flies trajectory_type with
+    # geo_fixability.vehicle.generate (path length = speed*duration, turn-rate limited).
+    vehicle_model: str = "legacy"      # "legacy" | "3dof"
+    turn_rate_max_deg_s: float = 10.0
+    heading_deg: float = 0.0
     max_map_npix: int = 2048        # hard cap on field size (pixels per side)
 
 
@@ -195,6 +201,17 @@ def _generate_trajectory(
     """
     ttype = params.trajectory_type
     total_distance = params.speed * params.duration
+
+    if params.vehicle_model == "3dof":
+        from geo_fixability.vehicle import TrajectorySpec, generate
+
+        pos, _hdg, t = generate(TrajectorySpec(
+            family=ttype, speed=params.speed, path_length=total_distance,
+            omega_max_deg_s=params.turn_rate_max_deg_s, dt=params.dt,
+            heading_deg=params.heading_deg,
+            seed=params.noise_seed if params.noise_seed is not None else params.seed,
+        ))
+        return pos, t, ttype
 
     # Auto-selection
     if ttype == "auto":

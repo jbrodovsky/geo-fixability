@@ -112,7 +112,18 @@ def sobol_design(design: dict, fixed: dict | None = None) -> tuple[list[Scenario
         vals[k] = choices[np.minimum((u[:, off + j] * len(choices)).astype(int), len(choices) - 1)]
     real = np.minimum((u[:, -1] * R).astype(int), R - 1)
 
-    span = 2.0 * vals["speed"] * vals["duration"] / (2 * _N_ARMS)  # 2 D
+    families = design.get("trajectory_families")
+    vehicle_3dof = bool(families)
+    if vehicle_3dof:
+        from geo_fixability.vehicle import span_m
+
+        fam_idx = np.minimum((qmc.Sobol(d=2, scramble=True, seed=seed + 1).random(n) * [len(families), 1])[:, 0].astype(int), len(families) - 1)
+        fam = np.asarray(families, dtype=object)[fam_idx]
+        omega = float(design.get("turn_rate_max_deg_s", fixed.get("turn_rate_max_deg_s", 10.0)))
+        span = np.array([span_m(f, v * T, v, omega) for f, v, T in zip(fam, vals["speed"], vals["duration"])])
+    else:
+        fam = None
+        span = 2.0 * vals["speed"] * vals["duration"] / (2 * _N_ARMS)  # 2 D
     need_m = np.maximum(margin * span, 10.0 * vals["correlation_length"])
 
     # One fixed map size per cell: big enough for the largest *feasible* need in the cell.
@@ -144,12 +155,18 @@ def sobol_design(design: dict, fixed: dict | None = None) -> tuple[list[Scenario
     base = {k: v for k, v in fixed.items() if k in valid}
     base.setdefault("trajectory_type", "star")
     base["star_from_duration"] = True
+    if vehicle_3dof:
+        base["vehicle_model"] = "3dof"
+        heading_rng = np.random.default_rng(seed + 2)
     scenarios: list[ScenarioParams] = []
     for i in np.where(ok)[0]:
         c = (vals["beta"][i], vals["correlation_length"][i], vals["dx"][i])
         kw = dict(base)
         kw.update({k: float(vals[k][i]) for k in cont_keys + disc_keys})
         r = int(real[i])
+        if vehicle_3dof:
+            kw["trajectory_type"] = str(fam[i])
+            kw["heading_deg"] = float(heading_rng.uniform(0.0, 360.0))
         kw.update(
             realization=r,
             map_seed=_cell_seed(*c, r, seed),
@@ -168,6 +185,9 @@ def sobol_design(design: dict, fixed: dict | None = None) -> tuple[list[Scenario
     D = np.array([p.speed * p.duration / 16.0 for p in scenarios])
     s0 = np.array([p.sigma_init for p in scenarios])
     report = {
+        "trajectory_families": (
+            {f: int(sum(p.trajectory_type == f for p in scenarios)) for f in families} if vehicle_3dof else None
+        ),
         "requested": n,
         "accepted": acc,
         "rejected": reasons,

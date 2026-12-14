@@ -543,3 +543,33 @@ def test_sigma_a_closed_form_matches_calibration():
         s_mc, _ = calibrate_sigma_a(rate, eval_time=3600.0, n_mc=200)
         s_cf, _ = sigma_a_for_drift(rate, eval_time=3600.0)
         assert abs(s_mc - s_cf) / s_cf < 0.1
+
+
+# ---------------------------------------------------------------------------
+# 3DOF vehicle and trajectory families (issue #30)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("family", ["star", "lawnmower", "transect", "random_waypoints", "figure8", "dubins"])
+def test_vehicle_families_length_and_turn_rate(family):
+    from geo_fixability.vehicle import TrajectorySpec, generate
+    spec = TrajectorySpec(family=family, speed=5.0, path_length=6000.0, omega_max_deg_s=6.0, seed=3)
+    pos, hdg, t = generate(spec)
+    assert len(pos) == len(hdg) == len(t) == 1201
+    steps = np.linalg.norm(np.diff(pos, axis=0), axis=1)
+    assert np.all(steps <= 5.0 + 1e-6)
+    assert abs(steps.sum() - 6000.0) / 6000.0 < 0.02
+    dpsi = np.abs((np.diff(hdg) + np.pi) % (2 * np.pi) - np.pi)
+    assert dpsi.max() <= math.radians(6.0) + 1e-9
+
+
+def test_dubins_straight_case():
+    from geo_fixability.vehicle import dubins_path
+    word, segs = dubins_path((0, 0, 0), (100, 0, 0), rho=10.0)
+    assert abs(sum(segs) * 10.0 - 100.0) < 1e-6
+
+
+def test_star_with_fast_turns_matches_legacy_extent():
+    from geo_fixability.vehicle import TrajectorySpec, generate
+    pos, _, _ = generate(TrajectorySpec("star", speed=5.0, path_length=16000.0, omega_max_deg_s=90.0))
+    r = np.linalg.norm(pos, axis=1)
+    assert 950.0 < r.max() < 1010.0   # overshoot bounded by the turn radius
