@@ -30,6 +30,7 @@ import argparse
 import csv
 import gzip
 import json
+import math
 import os
 import platform
 import subprocess
@@ -42,7 +43,7 @@ from pathlib import Path
 import numpy as np
 
 from geo_fixability.pipeline import ScenarioParams, load_sweep_config, run_scenario
-from geo_fixability.trajectory import calibrate_sigma_a
+from geo_fixability.trajectory import sigma_a_for_drift
 
 
 def _env_int(*names: str) -> int | None:
@@ -66,15 +67,12 @@ def _git_sha() -> str:
         return "unknown"
 
 
-_CAL_CACHE: dict[tuple[float, float], tuple[float, np.ndarray]] = {}
 
 
 def _worker(args: tuple[int, dict]) -> dict:
     idx, pd_ = args
-    key = (pd_["ins_drift_rate"], pd_["dt"])
-    if key not in _CAL_CACHE:
-        _CAL_CACHE[key] = calibrate_sigma_a(key[0], dt=key[1])
-    sigma_a, Q = _CAL_CACHE[key]
+    # Closed-form calibration (drift specified at 1 h); exact for the discrete model.
+    sigma_a, Q = sigma_a_for_drift(pd_["ins_drift_rate"], eval_time=3600.0, dt=pd_["dt"])
     t0 = time.perf_counter()
     try:
         res = run_scenario(pd_, sigma_a=sigma_a, Q=Q)
@@ -101,11 +99,11 @@ def _write_chunk(path: Path, rows: list[dict], meta: dict) -> None:
     os.replace(tmp, path)
 
 
-def build_scenarios(config: str | Path, overrides: dict | None = None) -> list[ScenarioParams]:
-    params, _ = load_sweep_config(config)
+def build_scenarios(config: str | Path, overrides: dict | None = None) -> tuple[list[ScenarioParams], dict]:
+    params, out_cfg = load_sweep_config(config)
     if overrides:
         params = [replace(p, **overrides) for p in params]
-    return params
+    return params, out_cfg.get("design_report", {})
 
 
 def main() -> None:
@@ -121,6 +119,9 @@ def main() -> None:
     ap.add_argument("--n-pf-mc", type=int, default=None)
     ap.add_argument("--limit", type=int, default=None, help="Only the first N scenarios (smoke tests).")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--shard-mode", choices=["contiguous", "strided"], default="contiguous",
+                    help="contiguous keeps scenarios on the same map together (map reuse); "
+                         "strided balances cost better for unsorted factorial grids.")
     args = ap.parse_args()
 
     shard = args.shard_index if args.shard_index is not None else (
@@ -138,10 +139,16 @@ def main() -> None:
     if args.n_pf_mc is not None:
         overrides["n_pf_mc"] = args.n_pf_mc
 
-    scenarios = build_scenarios(args.config, overrides)
+    scenarios, report = build_scenarios(args.config, overrides)
+    if report:
+        print("design:", json.dumps(report))
     if args.limit:
         scenarios = scenarios[: args.limit]
-    mine = list(range(shard, len(scenarios), nshards))
+    if args.shard_mode == "strided":
+        mine = list(range(shard, len(scenarios), nshards))
+    else:
+        per = math.ceil(len(scenarios) / nshards)
+        mine = list(range(shard * per, min(len(scenarios), (shard + 1) * per)))
     chunks = [mine[i : i + args.chunk_size] for i in range(0, len(mine), args.chunk_size)]
     print(f"{len(scenarios)} scenarios total; shard {shard}/{nshards}: {len(mine)} scenarios in {len(chunks)} chunks")
     if args.dry_run:
@@ -163,6 +170,8 @@ def main() -> None:
             "chunk_size": args.chunk_size,
             "n_scenarios": len(scenarios),
             "overrides": overrides,
+            "shard_mode": args.shard_mode,
+            "design_report": report,
             "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }, indent=2))
         os.replace(tmp, manifest)
@@ -176,7 +185,8 @@ def main() -> None:
                 print(f"  chunk {j}: done, skipping")
                 continue
             t0 = time.time()
-            rows = list(ex.map(_worker, [(i, asdict(scenarios[i])) for i in idxs], chunksize=1))
+            cs = max(1, math.ceil(len(idxs) / workers)) if args.shard_mode == "contiguous" else 1
+            rows = list(ex.map(_worker, [(i, asdict(scenarios[i])) for i in idxs], chunksize=cs))
             _write_chunk(path, rows, meta)
             print(f"  chunk {j}: {len(rows)} scenarios in {time.time() - t0:.1f}s")
     (sdir / "_DONE").write_text(sha)

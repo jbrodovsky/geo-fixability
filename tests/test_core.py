@@ -535,3 +535,11 @@ def test_ins4_pf_mse_near_pcrb_linear_gaussian():
                    base_seed=11, F=F)
     ratio = np.trace(mc["mse_trajectory"][-1]) / np.trace(P_pcrb[-1])
     assert 0.6 < ratio < 2.0, ratio
+
+
+def test_sigma_a_closed_form_matches_calibration():
+    from geo_fixability.trajectory import calibrate_sigma_a, sigma_a_for_drift
+    for rate in (0.0278, 0.2778):
+        s_mc, _ = calibrate_sigma_a(rate, eval_time=3600.0, n_mc=200)
+        s_cf, _ = sigma_a_for_drift(rate, eval_time=3600.0)
+        assert abs(s_mc - s_cf) / s_cf < 0.1

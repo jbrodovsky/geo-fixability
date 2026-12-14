@@ -112,12 +112,40 @@ class ScenarioParams:
     pf_roughening: float = 0.0       # post-resampling jitter (fraction of particle std)
     error_model: str = "ins4"        # "ins4" (4-state INS error, #43) | "fixed_q" (legacy)
     sigma_v0: float = 0.0            # initial INS velocity-error std [m/s] (ins4 only)
+
+    # Reproducibility / design (#14). None -> legacy behaviour (everything from ``seed``).
+    map_seed: int | None = None        # seeds the map realisation; shared by scenarios on one map
+    noise_seed: int | None = None      # seeds measurement / INS / PF randomness
+    map_npix_fixed: int | None = None  # fixed square map size [px]; same map across scenarios
+    realization: int = 0               # map realisation index within a (beta, lambda_c, dx) cell
+    star_from_duration: bool = False   # star arm D = speed*duration/16 instead of 0.4*extent
     max_map_npix: int = 2048        # hard cap on field size (pixels per side)
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+_FIELD_CACHE: dict[tuple, np.ndarray] = {}
+_FIELD_CACHE_MAX = 8
+
+
+def _get_field(map_seed: int, npix: int, beta: float, corr_len_px: float) -> np.ndarray:
+    """Generate (or reuse) the map for a seed; scenarios on one map share it."""
+    key = (int(map_seed), int(npix), float(beta), float(corr_len_px))
+    field = _FIELD_CACHE.get(key)
+    if field is None:
+        rng_state = np.random.get_state()
+        np.random.seed(int(map_seed))
+        field = generate_field_spectral(
+            shape=(npix, npix), beta=beta, correlation_length=corr_len_px,
+        )
+        np.random.set_state(rng_state)
+        if len(_FIELD_CACHE) >= _FIELD_CACHE_MAX:
+            _FIELD_CACHE.pop(next(iter(_FIELD_CACHE)))
+        _FIELD_CACHE[key] = field
+    return field
 
 
 def _round_up_to_multiple(n: int, base: int = 64) -> int:
@@ -176,7 +204,12 @@ def _generate_trajectory(
             ttype = "star"
 
     if ttype == "star":
-        D = 0.4 * map_extent_m
+        if params.star_from_duration:
+            # Honour the requested speed and duration (#14). The legacy rule
+            # (D = 0.4 * extent) flew a path ~17x longer than requested (median).
+            D = params.speed * params.duration / 16.0
+        else:
+            D = 0.4 * map_extent_m
         positions, times = star_trajectory(D, params.speed, params.dt)
     elif ttype == "lawnmower":
         side = 0.8 * map_extent_m
@@ -318,7 +351,14 @@ def _run_scenario_inner(
     # ------------------------------------------------------------------
     # Step 2 — Map geometry
     # ------------------------------------------------------------------
-    map_npix, map_extent_m, corr_len_px = _compute_map_geometry(params)
+    if params.map_npix_fixed:
+        map_npix = int(params.map_npix_fixed)
+        map_extent_m = map_npix * params.dx
+        corr_len_px = params.correlation_length / params.dx
+    else:
+        map_npix, map_extent_m, corr_len_px = _compute_map_geometry(params)
+    map_seed = params.seed if params.map_seed is None else params.map_seed
+    noise_seed = params.seed if params.noise_seed is None else params.noise_seed
 
     raw_npix_uncapped = _round_up_to_multiple(
         math.ceil(max(
@@ -333,14 +373,7 @@ def _run_scenario_inner(
     # ------------------------------------------------------------------
     # Step 3 — Map generation
     # ------------------------------------------------------------------
-    rng_state = np.random.get_state()
-    np.random.seed(params.seed)
-    field = generate_field_spectral(
-        shape=(map_npix, map_npix),
-        beta=params.beta,
-        correlation_length=corr_len_px,
-    )
-    np.random.set_state(rng_state)
+    field = _get_field(map_seed, map_npix, params.beta, corr_len_px)
 
     # ------------------------------------------------------------------
     # Step 4 — Map metrics
@@ -404,7 +437,7 @@ def _run_scenario_inner(
             Q=Q,
             n_mc=params.n_pf_mc,
             n_particles=params.n_particles,
-            base_seed=params.seed,
+            base_seed=noise_seed,
             roughening=params.pf_roughening,
             F=F_ins,
             sigma_v0=params.sigma_v0,
@@ -438,6 +471,9 @@ def _run_scenario_inner(
         "dx": params.dx,
         "dt": params.dt,
         "seed": params.seed,
+        "map_seed": map_seed,
+        "noise_seed": noise_seed,
+        "realization": params.realization,
         "trajectory_type_requested": params.trajectory_type,
         # Derived geometry / flags
         "map_npix": map_npix,
@@ -565,6 +601,13 @@ def load_sweep_config(
     sweep_section = cfg.get("sweep", {})
     fixed_section = cfg.get("fixed", {})
     output_cfg = cfg.get("output", {})
+
+    if cfg.get("design"):
+        from geo_fixability.design import sobol_design
+
+        params_list, report = sobol_design(cfg["design"], fixed_section)
+        output_cfg = {**output_cfg, "design_report": report}
+        return params_list, output_cfg
 
     if not sweep_section:
         raise ValueError("Config must contain a non-empty 'sweep' section.")

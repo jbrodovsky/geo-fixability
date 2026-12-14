@@ -679,3 +679,31 @@ def ins_error_model(sigma_a: float, dt: float = 1.0) -> tuple[np.ndarray, np.nda
     G = np.vstack([-dt * I2, I2])
     Q = G @ (sigma_a ** 2 * dt * I2) @ G.T
     return F, Q
+
+
+def sigma_a_for_drift(
+    target_drift_rate: float, eval_time: float = 3600.0, dt: float = 1.0,
+) -> tuple[float, np.ndarray]:
+    """
+    Closed-form equivalent of :func:`calibrate_sigma_a` for the discrete model.
+
+    For the discrete velocity-error random walk used by
+    :func:`imu_dead_reckoning` and :func:`ins_error_model`, the per-axis
+    position error variance after ``N = eval_time / dt`` steps is
+    ``sigma_a^2 dt^3 N (N+1) (2N+1) / 6``. Setting the 2-D RMS error equal to
+    ``target_drift_rate * eval_time`` gives ``sigma_a`` exactly, with no Monte
+    Carlo noise and in microseconds (the binary search takes seconds, which
+    dominates a sweep whose drift rate is continuous).
+
+    Returns
+    -------
+    sigma_a : float
+        [m/s^(3/2)]
+    Q : ndarray, shape (2, 2)
+        Legacy fixed-Q matrix ``sigma_a^2 dt I`` (for ``error_model="fixed_q"``).
+    """
+    N = int(round(eval_time / dt))
+    s = N * (N + 1) * (2 * N + 1) / 6.0
+    target = target_drift_rate * eval_time
+    sigma_a = target / math.sqrt(2.0 * dt ** 3 * s)
+    return sigma_a, sigma_a ** 2 * dt * np.eye(2)
