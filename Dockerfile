@@ -1,7 +1,7 @@
 # Portable runtime image for geo-fixability sweeps.
 # Same image runs on a laptop, a homelab box, GCP Batch or AWS Batch.
 #   docker build --build-arg GIT_SHA=$(git rev-parse HEAD) -t geo-fixability .
-#   docker run --rm -v $PWD/runs:/runs geo-fixability \
+#   docker run --rm --user "$(id -u):$(id -g)" -v $PWD/runs:/runs geo-fixability \
 #       run-shard --config sweep_config.yaml --outdir /runs/test --num-shards 1 --limit 20
 FROM python:3.13-slim
 
