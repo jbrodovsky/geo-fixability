@@ -47,7 +47,7 @@ RUN_ID=<same id> bash infra/gcp/submit.sh ...          # resume a partially fini
 gcloud storage cp -r gs://$BUCKET/runs/<run-id> runs/ && uv run merge-shards --outdir runs/<run-id>
 ```
 
-Defaults: `c2d-standard-16` Spot, one shard per VM, 4 retries on preemption.
+Defaults: `c2d-standard-16` Spot, one shard per VM, 4 VMs at a time (`PARALLELISM`, sized for a new project's CPU quota), 4 retries on preemption.
 Override with `MACHINE_TYPE`, `CPU_MILLI`, `MEMORY_MIB`, `PARALLELISM`. The
 script refuses to run with uncommitted changes in `src/`, so every result maps to a commit.
 

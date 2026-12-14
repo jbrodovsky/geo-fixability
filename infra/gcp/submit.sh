@@ -16,25 +16,34 @@ NUM_SHARDS=${2:-32}
 MACHINE_TYPE=${MACHINE_TYPE:-c2d-standard-16}
 CPU_MILLI=${CPU_MILLI:-16000}
 MEMORY_MIB=${MEMORY_MIB:-60000}
-PARALLELISM=${PARALLELISM:-$NUM_SHARDS}
+# Concurrent VMs. New projects often have low regional CPU quotas (check IAM & Admin > Quotas);
+# 4 x 16 vCPU = 64 vCPUs. Raise once quota allows.
+PARALLELISM=${PARALLELISM:-4}
 SHA=$(git rev-parse --short HEAD)
 RUN_ID=${RUN_ID:-$(basename "$CONFIG" .yaml)-$SHA-$(date +%Y%m%d-%H%M)}
+# Batch job names: lowercase letters, digits, hyphens; start with a letter; <= 63 chars.
+JOB_NAME=$(echo "gf-${RUN_ID}" | tr '[:upper:]_.' '[:lower:]--' | tr -cd 'a-z0-9-' | cut -c1-63 | sed 's/-*$//')
 REPO=${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT}/geo-fixability
 IMAGE=${REPO}/runner:${SHA}
 SERVICE_ACCOUNT=${SERVICE_ACCOUNT:-geo-fixability-batch@${GCP_PROJECT}.iam.gserviceaccount.com}
 
-if [[ -n "$(git status --porcelain src pyproject.toml uv.lock)" ]]; then
-  echo "Uncommitted changes in src/ or deps; commit first so results map to a SHA." >&2; exit 1
+if [[ -n "$(git status --porcelain src configs Dockerfile pyproject.toml uv.lock)" ]]; then
+  echo "Uncommitted changes in src/, configs/, Dockerfile or deps; commit first so results map to a SHA." >&2; exit 1
 fi
 
 # Cloud Build needs no local Docker. Tag = short SHA, so each image maps to a commit.
-gcloud artifacts docker images describe "$IMAGE" >/dev/null 2>&1 \
+gcloud artifacts docker images describe "$IMAGE" --project "$GCP_PROJECT" >/dev/null 2>&1 \
   || gcloud builds submit --project "$GCP_PROJECT" --region "$GCP_REGION" --tag "$IMAGE" .
 GIT_SHA=$(git rev-parse HEAD)
 
 export GIT_SHA NUM_SHARDS PARALLELISM IMAGE CONFIG RUN_ID BUCKET CPU_MILLI MEMORY_MIB MACHINE_TYPE SERVICE_ACCOUNT
-envsubst < infra/gcp/batch_job.template.json > "/tmp/batch-$RUN_ID.json"
-gcloud batch jobs submit "gf-${RUN_ID,,}" --project "$GCP_PROJECT" --location "$GCP_REGION" \
+python3 - "/tmp/batch-$RUN_ID.json" <<'PY'
+import os, string, sys
+tpl = string.Template(open("infra/gcp/batch_job.template.json").read())
+open(sys.argv[1], "w").write(tpl.substitute(os.environ))
+PY
+gcloud batch jobs submit "$JOB_NAME" --project "$GCP_PROJECT" --location "$GCP_REGION" \
   --config "/tmp/batch-$RUN_ID.json"
-echo "Submitted. Output: gs://$BUCKET/runs/$RUN_ID"
+echo "Submitted job $JOB_NAME. Output: gs://$BUCKET/runs/$RUN_ID"
+echo "Status: gcloud batch jobs describe $JOB_NAME --location $GCP_REGION --project $GCP_PROJECT"
 echo "Merge later: gcloud storage cp -r gs://$BUCKET/runs/$RUN_ID runs/ && uv run merge-shards --outdir runs/$RUN_ID"
