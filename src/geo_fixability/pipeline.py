@@ -41,6 +41,7 @@ from geo_fixability.metrics import map_information_content
 from geo_fixability.navigation import navigation_improvement, pcrb_trajectory
 from geo_fixability.trajectory import (
     calibrate_sigma_a,
+    ins_error_model,
     figure8_trajectory,
     lawnmower_trajectory,
     spiral_trajectory,
@@ -109,12 +110,48 @@ class ScenarioParams:
     n_particles: int = 500
     n_pf_mc: int = 5
     pf_roughening: float = 0.0       # post-resampling jitter (fraction of particle std)
+    error_model: str = "ins4"        # "ins4" (4-state INS error, #43) | "fixed_q" (legacy)
+    sigma_v0: float = 0.0            # initial INS velocity-error std [m/s] (ins4 only)
+
+    # Reproducibility / design (#14). None -> legacy behaviour (everything from ``seed``).
+    map_seed: int | None = None        # seeds the map realisation; shared by scenarios on one map
+    noise_seed: int | None = None      # seeds measurement / INS / PF randomness
+    map_npix_fixed: int | None = None  # fixed square map size [px]; same map across scenarios
+    realization: int = 0               # map realisation index within a (beta, lambda_c, dx) cell
+    star_from_duration: bool = False   # star arm D = speed*duration/16 instead of 0.4*extent
+
+    # 3DOF kinematic vehicle (#30). vehicle_model="3dof" flies trajectory_type with
+    # geo_fixability.vehicle.generate (path length = speed*duration, turn-rate limited).
+    vehicle_model: str = "legacy"      # "legacy" | "3dof"
+    turn_rate_max_deg_s: float = 10.0
+    heading_deg: float = 0.0
     max_map_npix: int = 2048        # hard cap on field size (pixels per side)
 
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
+
+
+_FIELD_CACHE: dict[tuple, np.ndarray] = {}
+_FIELD_CACHE_MAX = 8
+
+
+def _get_field(map_seed: int, npix: int, beta: float, corr_len_px: float) -> np.ndarray:
+    """Generate (or reuse) the map for a seed; scenarios on one map share it."""
+    key = (int(map_seed), int(npix), float(beta), float(corr_len_px))
+    field = _FIELD_CACHE.get(key)
+    if field is None:
+        rng_state = np.random.get_state()
+        np.random.seed(int(map_seed))
+        field = generate_field_spectral(
+            shape=(npix, npix), beta=beta, correlation_length=corr_len_px,
+        )
+        np.random.set_state(rng_state)
+        if len(_FIELD_CACHE) >= _FIELD_CACHE_MAX:
+            _FIELD_CACHE.pop(next(iter(_FIELD_CACHE)))
+        _FIELD_CACHE[key] = field
+    return field
 
 
 def _round_up_to_multiple(n: int, base: int = 64) -> int:
@@ -165,6 +202,17 @@ def _generate_trajectory(
     ttype = params.trajectory_type
     total_distance = params.speed * params.duration
 
+    if params.vehicle_model == "3dof":
+        from geo_fixability.vehicle import TrajectorySpec, generate
+
+        pos, _hdg, t = generate(TrajectorySpec(
+            family=ttype, speed=params.speed, path_length=total_distance,
+            omega_max_deg_s=params.turn_rate_max_deg_s, dt=params.dt,
+            heading_deg=params.heading_deg,
+            seed=params.noise_seed if params.noise_seed is not None else params.seed,
+        ))
+        return pos, t, ttype
+
     # Auto-selection
     if ttype == "auto":
         if total_distance > 2.0 * map_extent_m:
@@ -173,7 +221,12 @@ def _generate_trajectory(
             ttype = "star"
 
     if ttype == "star":
-        D = 0.4 * map_extent_m
+        if params.star_from_duration:
+            # Honour the requested speed and duration (#14). The legacy rule
+            # (D = 0.4 * extent) flew a path ~17x longer than requested (median).
+            D = params.speed * params.duration / 16.0
+        else:
+            D = 0.4 * map_extent_m
         positions, times = star_trajectory(D, params.speed, params.dt)
     elif ttype == "lawnmower":
         side = 0.8 * map_extent_m
@@ -315,7 +368,14 @@ def _run_scenario_inner(
     # ------------------------------------------------------------------
     # Step 2 — Map geometry
     # ------------------------------------------------------------------
-    map_npix, map_extent_m, corr_len_px = _compute_map_geometry(params)
+    if params.map_npix_fixed:
+        map_npix = int(params.map_npix_fixed)
+        map_extent_m = map_npix * params.dx
+        corr_len_px = params.correlation_length / params.dx
+    else:
+        map_npix, map_extent_m, corr_len_px = _compute_map_geometry(params)
+    map_seed = params.seed if params.map_seed is None else params.map_seed
+    noise_seed = params.seed if params.noise_seed is None else params.noise_seed
 
     raw_npix_uncapped = _round_up_to_multiple(
         math.ceil(max(
@@ -330,14 +390,7 @@ def _run_scenario_inner(
     # ------------------------------------------------------------------
     # Step 3 — Map generation
     # ------------------------------------------------------------------
-    rng_state = np.random.get_state()
-    np.random.seed(params.seed)
-    field = generate_field_spectral(
-        shape=(map_npix, map_npix),
-        beta=params.beta,
-        correlation_length=corr_len_px,
-    )
-    np.random.set_state(rng_state)
+    field = _get_field(map_seed, map_npix, params.beta, corr_len_px)
 
     # ------------------------------------------------------------------
     # Step 4 — Map metrics
@@ -359,6 +412,12 @@ def _run_scenario_inner(
     # Step 6 — PCRB
     # ------------------------------------------------------------------
     P_init = params.sigma_init ** 2 * np.eye(2)
+    if params.error_model == "ins4":
+        F_ins, Q = ins_error_model(sigma_a, params.dt)
+    elif params.error_model == "fixed_q":
+        F_ins = None
+    else:
+        raise ValueError(f"unknown error_model {params.error_model!r}")
     P_traj = pcrb_trajectory(
         positions=positions,
         field=field,
@@ -366,6 +425,8 @@ def _run_scenario_inner(
         sigma_meas=params.sigma_meas,
         P_init=P_init,
         Q=Q,
+        F=F_ins,
+        sigma_v0=params.sigma_v0,
     )
     pcrb_nav = navigation_improvement(P_traj)
 
@@ -393,8 +454,10 @@ def _run_scenario_inner(
             Q=Q,
             n_mc=params.n_pf_mc,
             n_particles=params.n_particles,
-            base_seed=params.seed,
+            base_seed=noise_seed,
             roughening=params.pf_roughening,
+            F=F_ins,
+            sigma_v0=params.sigma_v0,
             convergence_radius_m=max(3.0 * float(np.sqrt(np.trace(P_traj[-1]))), params.dx),
         )
         # Accuracy from MC error vs. truth (bounded by the PCRB), not the
@@ -425,12 +488,16 @@ def _run_scenario_inner(
         "dx": params.dx,
         "dt": params.dt,
         "seed": params.seed,
+        "map_seed": map_seed,
+        "noise_seed": noise_seed,
+        "realization": params.realization,
         "trajectory_type_requested": params.trajectory_type,
         # Derived geometry / flags
         "map_npix": map_npix,
         "map_extent_m": map_extent_m,
         "trajectory_type": ttype_used,
         "sigma_a": float(sigma_a),
+        "error_model": params.error_model,
         "map_size_capped": map_size_capped,
         "correlation_clamped": correlation_clamped,
         # Map metrics
@@ -551,6 +618,13 @@ def load_sweep_config(
     sweep_section = cfg.get("sweep", {})
     fixed_section = cfg.get("fixed", {})
     output_cfg = cfg.get("output", {})
+
+    if cfg.get("design"):
+        from geo_fixability.design import sobol_design
+
+        params_list, report = sobol_design(cfg["design"], fixed_section)
+        output_cfg = {**output_cfg, "design_report": report}
+        return params_list, output_cfg
 
     if not sweep_section:
         raise ValueError("Config must contain a non-empty 'sweep' section.")

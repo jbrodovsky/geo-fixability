@@ -122,6 +122,8 @@ def particle_filter(
     seed: int | None = None,
     resample_threshold: float = 0.5,
     roughening: float = 0.0,
+    F: np.ndarray | None = None,
+    sigma_v0: float = 0.0,
 ) -> dict[str, np.ndarray]:
     """
     Bootstrap Particle Filter (SIR) for 2D geophysical map-aided navigation.
@@ -147,8 +149,17 @@ def particle_filter(
         Measurement noise standard deviation [field units].
     P_init : ndarray, shape (2, 2)
         Initial position covariance [m²].
-    Q : ndarray, shape (2, 2)
-        Per-step process noise covariance [m²]. Assumed diagonal.
+    Q : ndarray, shape (2, 2) or (4, 4)
+        Per-step process noise. (2, 2): legacy fixed-Q position random walk
+        (assumed diagonal). (4, 4): 4-state INS error model from
+        :func:`geo_fixability.trajectory.ins_error_model`; requires ``F``.
+        In the 4-state model each particle carries [p, b] (b = INS velocity
+        error); each run simulates one INS error realisation b_true and the
+        INS-reported displacement u_k = (true step) + b_true_k * dt.
+    F : ndarray, shape (4, 4), optional
+        State transition for the 4-state model (only dt is read from it).
+    sigma_v0 : float
+        Initial INS velocity-error std [m/s] (4-state model). Default 0.
     n_particles : int
         Number of particles. Default 1000.
     seed : int or None
@@ -196,12 +207,24 @@ def particle_filter(
     n_steps = len(positions_true)
     m = n_particles
     r_var = sigma_meas ** 2
-    noise_std = np.sqrt(np.diag(Q))          # (2,) per-axis process noise std
+    four_state = Q.shape == (4, 4)
+    if four_state:
+        if F is None:
+            raise ValueError("4-state Q requires F (see trajectory.ins_error_model).")
+        dt = -float(F[0, 2])
+        b_std = float(np.sqrt(Q[2, 2]))        # per-step velocity-error increment std
+        noise_std = None
+    else:
+        noise_std = np.sqrt(np.diag(Q))      # (2,) per-axis process noise std
 
     # --- Initial estimate x0_hat ~ N(x_true[0], P_init); particles ~ N(x0_hat, P_init) ---
     L = np.linalg.cholesky(P_init)
     x0_hat = positions_true[0] + L @ rng.standard_normal(2)
     particles = x0_hat + rng.standard_normal((m, 2)) @ L.T   # (M, 2)
+    if four_state:
+        b_true = sigma_v0 * rng.standard_normal(2)           # this run's INS velocity error
+        b0_hat = np.zeros(2)
+        bias = b0_hat + sigma_v0 * rng.standard_normal((m, 2))
     log_w = np.full(m, -np.log(float(m)))   # uniform log-weights
 
     # --- Allocate output arrays ---
@@ -222,8 +245,15 @@ def particle_filter(
         #     true displacement corrupted by one realisation of its error
         #     increment w_k ~ N(0, Q) (the same random-walk error model the
         #     PCRB assumes); particles add their own process noise on top.
-        u_k = (positions_true[k] - positions_true[k - 1]) + rng.standard_normal(2) * noise_std
-        particles += u_k + rng.standard_normal((m, 2)) * noise_std
+        step = positions_true[k] - positions_true[k - 1]
+        if four_state:
+            b_true = b_true + rng.standard_normal(2) * b_std
+            u_k = step + b_true * dt
+            bias += rng.standard_normal((m, 2)) * b_std
+            particles += u_k - bias * dt
+        else:
+            u_k = step + rng.standard_normal(2) * noise_std
+            particles += u_k + rng.standard_normal((m, 2)) * noise_std
 
         # (b) Simulate scalar measurement at the true position
         h_true, _ = _interp_batch(
@@ -274,10 +304,15 @@ def particle_filter(
         if n_eff_k < resample_threshold * m:
             indices = _systematic_resample(w, rng)
             particles = particles[indices]
+            if four_state:
+                bias = bias[indices]
             log_w[:] = -np.log(float(m))
             if roughening > 0.0:
                 spread = np.sqrt(np.maximum(np.diag(P_k), 0.0))
                 particles += rng.standard_normal((m, 2)) * (roughening * spread)
+                if four_state:
+                    b_spread = bias.std(axis=0)
+                    bias += rng.standard_normal((m, 2)) * (roughening * b_spread)
 
     return {
         "P_trajectory": P_traj,
@@ -302,6 +337,8 @@ def run_pf_mc(
     resample_threshold: float = 0.5,
     roughening: float = 0.0,
     convergence_radius_m: float | None = None,
+    F: np.ndarray | None = None,
+    sigma_v0: float = 0.0,
 ) -> dict[str, np.ndarray | float | int]:
     """
     Run the Bootstrap Particle Filter multiple times and aggregate statistics.
@@ -374,6 +411,8 @@ def run_pf_mc(
             seed=base_seed + i,
             resample_threshold=resample_threshold,
             roughening=roughening,
+            F=F,
+            sigma_v0=sigma_v0,
         )
         for i in range(n_mc)
     ]

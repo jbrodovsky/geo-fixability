@@ -502,3 +502,74 @@ def test_pf_mse_not_below_pcrb_linear_gaussian():
     assert 0.0 <= mc["convergence_rate"] <= 1.0
     assert np.isfinite(mc["nees_final_mean"])
     np.testing.assert_allclose(mc["mse_trajectory"][0], P0)
+
+
+# ---------------------------------------------------------------------------
+# 4-state INS error model (issue #43)
+# ---------------------------------------------------------------------------
+
+def test_ins4_unaided_pcrb_matches_calibrated_drift():
+    """With no map information the 4-state bound must reproduce the calibrated drift."""
+    from geo_fixability.trajectory import calibrate_sigma_a, ins_error_model
+    rate, T = 0.1388, 3600.0
+    sigma_a, Q2 = calibrate_sigma_a(rate, eval_time=T, n_mc=100)
+    F, Q4 = ins_error_model(sigma_a, 1.0)
+    field = np.zeros((64, 64))
+    pos = np.zeros((int(T) + 1, 2))
+    P0 = np.eye(2) * 1e-6
+    P4 = pcrb_trajectory(pos, field, 10.0, 0.1, P0, Q4, F=F)
+    P2 = pcrb_trajectory(pos, field, 10.0, 0.1, P0, Q2)
+    drift4 = math.sqrt(np.trace(P4[-1]))
+    drift2 = math.sqrt(np.trace(P2[-1]))
+    assert abs(drift4 - rate * T) / (rate * T) < 0.1, drift4
+    assert drift2 < 0.01 * rate * T   # the legacy fixed-Q model barely drifts
+
+
+def test_ins4_pf_mse_near_pcrb_linear_gaussian():
+    from geo_fixability.filtering import run_pf_mc
+    from geo_fixability.trajectory import ins_error_model
+    pos, t, field, dx, sm, P0, _ = _linear_gaussian_case()
+    F, Q4 = ins_error_model(0.02, 1.0)
+    P_pcrb = pcrb_trajectory(pos, field, dx, sm, P0, Q4, F=F)
+    mc = run_pf_mc(pos, t, field, dx, sm, P0, Q4, n_mc=60, n_particles=2000,
+                   base_seed=11, F=F)
+    ratio = np.trace(mc["mse_trajectory"][-1]) / np.trace(P_pcrb[-1])
+    assert 0.6 < ratio < 2.0, ratio
+
+
+def test_sigma_a_closed_form_matches_calibration():
+    from geo_fixability.trajectory import calibrate_sigma_a, sigma_a_for_drift
+    for rate in (0.0278, 0.2778):
+        s_mc, _ = calibrate_sigma_a(rate, eval_time=3600.0, n_mc=200)
+        s_cf, _ = sigma_a_for_drift(rate, eval_time=3600.0)
+        assert abs(s_mc - s_cf) / s_cf < 0.1
+
+
+# ---------------------------------------------------------------------------
+# 3DOF vehicle and trajectory families (issue #30)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("family", ["star", "lawnmower", "transect", "random_waypoints", "figure8", "dubins"])
+def test_vehicle_families_length_and_turn_rate(family):
+    from geo_fixability.vehicle import TrajectorySpec, generate
+    spec = TrajectorySpec(family=family, speed=5.0, path_length=6000.0, omega_max_deg_s=6.0, seed=3)
+    pos, hdg, t = generate(spec)
+    assert len(pos) == len(hdg) == len(t) == 1201
+    steps = np.linalg.norm(np.diff(pos, axis=0), axis=1)
+    assert np.all(steps <= 5.0 + 1e-6)
+    assert abs(steps.sum() - 6000.0) / 6000.0 < 0.02
+    dpsi = np.abs((np.diff(hdg) + np.pi) % (2 * np.pi) - np.pi)
+    assert dpsi.max() <= math.radians(6.0) + 1e-9
+
+
+def test_dubins_straight_case():
+    from geo_fixability.vehicle import dubins_path
+    word, segs = dubins_path((0, 0, 0), (100, 0, 0), rho=10.0)
+    assert abs(sum(segs) * 10.0 - 100.0) < 1e-6
+
+
+def test_star_with_fast_turns_matches_legacy_extent():
+    from geo_fixability.vehicle import TrajectorySpec, generate
+    pos, _, _ = generate(TrajectorySpec("star", speed=5.0, path_length=16000.0, omega_max_deg_s=90.0))
+    r = np.linalg.norm(pos, axis=1)
+    assert 950.0 < r.max() < 1010.0   # overshoot bounded by the turn radius

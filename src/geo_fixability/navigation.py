@@ -151,6 +151,8 @@ def pcrb_trajectory(
     sigma_meas: float,
     P_init: np.ndarray,
     Q: np.ndarray,
+    F: np.ndarray | None = None,
+    sigma_v0: float = 0.0,
 ) -> np.ndarray:
     """
     Compute the Posterior Cramér-Rao Bound along a trajectory.
@@ -203,12 +205,20 @@ def pcrb_trajectory(
         Measurement noise standard deviation [field_units]. Must be > 0.
     P_init : ndarray, shape (2, 2)
         Initial position covariance [m^2].
-    Q : ndarray, shape (2, 2)
-        Process noise covariance [m^2] per time step.
+    Q : ndarray, shape (2, 2) or (4, 4)
+        Process noise covariance per time step. A (2, 2) Q is the legacy
+        "fixed-Q" position random walk. A (4, 4) Q selects the 4-state INS
+        error model [p, b] (see :func:`geo_fixability.trajectory.ins_error_model`)
+        and requires ``F``.
+    F : ndarray, shape (4, 4), optional
+        State transition for the 4-state model.
+    sigma_v0 : float
+        Initial INS velocity-error std [m/s] for the 4-state model. Default 0.
 
     Returns
     -------
     P_trajectory : ndarray, shape (N, 2, 2)
+        Position block of the bound in both models.
         Posterior covariance lower bound [m^2] at each step.
         ``P_trajectory[0] = P_init``.
 
@@ -227,15 +237,24 @@ def pcrb_trajectory(
     P_traj = np.empty((N, 2, 2))
     P_traj[0] = P_init.copy()
 
-    I2 = np.eye(2)
+    n = Q.shape[0]
+    if n == 4:
+        if F is None:
+            raise ValueError("4-state Q requires F (see trajectory.ins_error_model).")
+        P = np.zeros((4, 4))
+        P[:2, :2] = P_init
+        P[2:, 2:] = sigma_v0 ** 2 * np.eye(2)
+    else:
+        F = np.eye(2)
+        P = P_init.copy()
+
+    In = np.eye(n)
     R = sigma_meas ** 2
     _GRAD_THRESH = 1e-9
 
-    P = P_init.copy()
-
     for k in range(1, N):
         # --- Predict ---
-        P_pred = P + Q
+        P_pred = F @ P @ F.T + Q
 
         # --- Measurement Jacobian at true position ---
         px, py = positions[k]
@@ -244,28 +263,28 @@ def pcrb_trajectory(
         except ValueError:
             # Out-of-bounds: skip update (conservative)
             P = P_pred
-            P_traj[k] = P
+            P_traj[k] = P[:2, :2]
             continue
 
         grad_mag = math.sqrt(h_gx ** 2 + h_gy ** 2)
         if grad_mag < _GRAD_THRESH:
             # No information at this location
             P = P_pred
-            P_traj[k] = P
+            P_traj[k] = P[:2, :2]
             continue
 
-        # H_k: shape (1, 2)
-        H = np.array([[h_gx, h_gy]])
+        H = np.zeros((1, n))
+        H[0, 0], H[0, 1] = h_gx, h_gy
 
         # --- Update (Joseph form) ---
         S = float((H @ P_pred @ H.T)[0, 0]) + R  # scalar
-        K = (P_pred @ H.T) / S                   # (2, 1)
-        IKH = I2 - K @ H                          # (2, 2)
+        K = (P_pred @ H.T) / S
+        IKH = In - K @ H
         P = IKH @ P_pred @ IKH.T + K * R * K.T   # Joseph form
 
         # Enforce symmetry
         P = (P + P.T) * 0.5
-        P_traj[k] = P
+        P_traj[k] = P[:2, :2]
 
     return P_traj
 

@@ -640,3 +640,70 @@ def calibrate_sigma_a(
 
     Q = np.eye(2) * (sigma_a ** 2 * dt)
     return sigma_a, Q
+
+
+def ins_error_model(sigma_a: float, dt: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Discrete 4-state INS error model consistent with :func:`imu_dead_reckoning`.
+
+    State ``x = [p_x, p_y, b_x, b_y]`` where ``p`` is position [m] and ``b`` is
+    the INS velocity error [m/s]. Per step the velocity error takes a random
+    walk and the position integrates it::
+
+        b_k = b_{k-1} + w_k,          w_k ~ N(0, sigma_a^2 dt I)
+        p_k = p_{k-1} + u_k - b_k dt  (u_k = INS-reported displacement)
+
+    so ``x_k = F x_{k-1} + G w_k`` with ``F = [[I, -dt I], [0, I]]`` and
+    ``G = [[-dt I], [I]]``. This reproduces the dead-reckoning drift
+    ``sigma_p(T) ~ sigma_a sqrt(T^3/3)`` that :func:`calibrate_sigma_a`
+    targets, unlike the 2-state "fixed-Q" random walk (``Q = sigma_a^2 dt I``)
+    whose drift grows only as ``sigma_a sqrt(T)``.
+
+    Parameters
+    ----------
+    sigma_a : float
+        Acceleration noise density [m/s^(3/2)], e.g. from :func:`calibrate_sigma_a`.
+    dt : float
+        Time step [s].
+
+    Returns
+    -------
+    F : ndarray, shape (4, 4)
+        State transition matrix.
+    Q : ndarray, shape (4, 4)
+        Process noise covariance ``G (sigma_a^2 dt I) G^T`` [m^2, m^2/s, m^2/s^2].
+    """
+    I2 = np.eye(2)
+    Z2 = np.zeros((2, 2))
+    F = np.block([[I2, -dt * I2], [Z2, I2]])
+    G = np.vstack([-dt * I2, I2])
+    Q = G @ (sigma_a ** 2 * dt * I2) @ G.T
+    return F, Q
+
+
+def sigma_a_for_drift(
+    target_drift_rate: float, eval_time: float = 3600.0, dt: float = 1.0,
+) -> tuple[float, np.ndarray]:
+    """
+    Closed-form equivalent of :func:`calibrate_sigma_a` for the discrete model.
+
+    For the discrete velocity-error random walk used by
+    :func:`imu_dead_reckoning` and :func:`ins_error_model`, the per-axis
+    position error variance after ``N = eval_time / dt`` steps is
+    ``sigma_a^2 dt^3 N (N+1) (2N+1) / 6``. Setting the 2-D RMS error equal to
+    ``target_drift_rate * eval_time`` gives ``sigma_a`` exactly, with no Monte
+    Carlo noise and in microseconds (the binary search takes seconds, which
+    dominates a sweep whose drift rate is continuous).
+
+    Returns
+    -------
+    sigma_a : float
+        [m/s^(3/2)]
+    Q : ndarray, shape (2, 2)
+        Legacy fixed-Q matrix ``sigma_a^2 dt I`` (for ``error_model="fixed_q"``).
+    """
+    N = int(round(eval_time / dt))
+    s = N * (N + 1) * (2 * N + 1) / 6.0
+    target = target_drift_rate * eval_time
+    sigma_a = target / math.sqrt(2.0 * dt ** 3 * s)
+    return sigma_a, sigma_a ** 2 * dt * np.eye(2)

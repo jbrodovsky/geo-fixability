@@ -32,7 +32,7 @@ from geo_fixability.filtering import run_pf_mc
 from geo_fixability.mapping import generate_field_spectral
 from geo_fixability.metrics import map_information_content
 from geo_fixability.navigation import navigation_improvement, pcrb_trajectory
-from geo_fixability.trajectory import calibrate_sigma_a, star_trajectory
+from geo_fixability.trajectory import calibrate_sigma_a, ins_error_model, star_trajectory
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +84,7 @@ def _pf_result_record(
     pf_mc_result: dict,
     pf_metrics: dict,
     status: str,
+    error_model: str = "ins4",
 ) -> dict:
     # PF uncertainty stats at final step from MC mean
     pf_cep_init = pf_metrics.get("cep_initial_m", float("nan"))
@@ -164,6 +165,7 @@ def _pf_result_record(
             if pf_mc_result else float("nan")
         ),
         # --- Status ---
+        "error_model": error_model,
         "status": status,
     }
     return {k: v.item() if hasattr(v, "item") else v for k, v in rec.items()}
@@ -202,7 +204,12 @@ def _run_single_pf_config(args: tuple) -> tuple[int, dict, str | None]:
         n_mc,
         seed,
         roughening,
+        error_model,
     ) = args
+    if error_model == "ins4":
+        F_ins, Q = ins_error_model(sigma_a, dt)
+    else:
+        F_ins = None
 
     D = speed * duration / (2.0 * n_arms)
     map_size = round(extent_km * 1000 / dx_val)
@@ -234,6 +241,7 @@ def _run_single_pf_config(args: tuple) -> tuple[int, dict, str | None]:
             pf_mc_result={},
             pf_metrics={},
             status="boundary_violation",
+            error_model=error_model,
         )
         return idx, rec, None
 
@@ -262,6 +270,7 @@ def _run_single_pf_config(args: tuple) -> tuple[int, dict, str | None]:
             sigma_meas=sigma_meas,
             P_init=P_init,
             Q=Q,
+            F=F_ins,
         )
         pcrb_metrics = navigation_improvement(P_pcrb)
         pcrb_metrics = {k: v for k, v in pcrb_metrics.items() if not isinstance(v, np.ndarray)}
@@ -279,6 +288,7 @@ def _run_single_pf_config(args: tuple) -> tuple[int, dict, str | None]:
             n_particles=n_particles,
             base_seed=seed + idx * 1000,
             roughening=roughening,
+            F=F_ins,
             convergence_radius_m=max(3.0 * float(np.sqrt(np.trace(P_pcrb[-1]))), dx_val),
         )
 
@@ -310,6 +320,7 @@ def _run_single_pf_config(args: tuple) -> tuple[int, dict, str | None]:
             pf_mc_result=pf_mc_result,
             pf_metrics=pf_metrics,
             status="ok",
+            error_model=error_model,
         )
         return idx, rec, None
 
@@ -339,6 +350,7 @@ def _run_single_pf_config(args: tuple) -> tuple[int, dict, str | None]:
             pf_mc_result={},
             pf_metrics={},
             status=f"error: {exc}",
+            error_model=error_model,
         )
         return idx, rec, tb_str
 
@@ -370,6 +382,7 @@ def run_pf_experiment(
     save: bool = True,
     n_workers: int | None = None,
     roughening: float = 0.0,
+    error_model: str = "ins4",
 ) -> list[dict]:
     """
     Sweep trajectory and map parameters, computing both PCRB and Particle Filter
@@ -479,7 +492,7 @@ def run_pf_experiment(
         work_args.append((
             idx, n_total, speed, duration, beta, corr_len_m_val, dx_val, sigma_init,
             extent_km, max_D, n_arms, dt, sigma_meas, sigma_v,
-            sigma_a, Q, drift_rate, n_particles, n_mc, seed, roughening,
+            sigma_a, Q, drift_rate, n_particles, n_mc, seed, roughening, error_model,
         ))
 
     results_by_idx: dict[int, dict] = {}
@@ -729,6 +742,12 @@ def main() -> None:
         default=None,
         help="Post-resampling jitter as a fraction of particle std per axis (default 0 = off).",
     )
+    parser.add_argument(
+        "--error-model",
+        choices=["ins4", "fixed_q"],
+        default="ins4",
+        help="INS error model: 4-state [p, b] (default, #43) or legacy fixed-Q random walk.",
+    )
     args = parser.parse_args()
     import sys as _sys
     args.n_particles_set = any(a.startswith("--n-particles") for a in _sys.argv[1:])
@@ -805,6 +824,7 @@ def main() -> None:
         save=not args.no_save,
         n_workers=n_workers,
         roughening=roughening,
+        error_model=args.error_model,
     )
 
 
