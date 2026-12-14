@@ -1,0 +1,10 @@
+.git
+.venv
+data
+paper
+paper.zip
+runs
+*.bundle
+*.tgz
+__pycache__
+.gcloudignore
