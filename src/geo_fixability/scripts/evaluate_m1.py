@@ -328,8 +328,15 @@ class _SubsampledGP:
         )
 
     def fit(self, X: np.ndarray, y: np.ndarray) -> "_SubsampledGP":
+        import warnings
+
+        from sklearn.exceptions import ConvergenceWarning
+
         ix = np.random.default_rng(self.seed).choice(len(X), min(self.n_max, len(X)), replace=False)
-        self.pipe.fit(X[ix], y[ix])
+        with warnings.catch_warnings():
+            # One-hot columns have no useful length scale and sit on the bound.
+            warnings.simplefilter("ignore", ConvergenceWarning)
+            self.pipe.fit(X[ix], y[ix])
         return self
 
     def predict(self, X: np.ndarray) -> np.ndarray:
