@@ -31,6 +31,7 @@ run-sweep = "geo_fixability.scripts.run_sweep:main"
 run-shard = "geo_fixability.scripts.run_shard:main"
 merge-shards = "geo_fixability.scripts.run_shard:merge"
 benchmark-runtime = "geo_fixability.scripts.benchmark_runtime:main"
+evaluate-m1 = "geo_fixability.scripts.evaluate_m1:main"
 plot-sweep = "geo_fixability.scripts.plot_sweep:main"
 
 [dependency-groups]
