@@ -76,6 +76,27 @@ def _scale(u: np.ndarray, lo: float, hi: float, kind: str) -> np.ndarray:
     raise ValueError(f"unknown scale {kind!r}")
 
 
+def _subset_mask(subset: dict | None, vals: dict[str, np.ndarray], ok: np.ndarray) -> np.ndarray:
+    """
+    Rows of the full Sobol design to keep.
+
+    ``subset = {"n": 4096, "extra": [{"column": "sigma_meas", "min": 0.3, "n": 600}]}``
+    keeps Sobol indices below ``n`` (a balanced prefix when ``n`` is a power
+    of two) and, for each ``extra`` entry, the first ``n`` feasible later
+    indices whose ``column`` lies in ``[min, max]``. ``None`` keeps everything.
+    """
+    n_total = len(ok)
+    if not subset:
+        return np.ones(n_total, dtype=bool)
+    n_prefix = int(subset.get("n", n_total))
+    keep = np.arange(n_total) < n_prefix
+    for extra in subset.get("extra", []) or []:
+        v = vals[extra["column"]]
+        cand = ok & ~keep & (v >= float(extra.get("min", -np.inf))) & (v <= float(extra.get("max", np.inf)))
+        keep[np.where(cand)[0][: int(extra["n"])]] = True
+    return keep
+
+
 def sobol_design(design: dict, fixed: dict | None = None) -> tuple[list[ScenarioParams], dict]:
     """
     Build a feasible Sobol scenario list.
@@ -158,19 +179,28 @@ def sobol_design(design: dict, fixed: dict | None = None) -> tuple[list[Scenario
     if vehicle_3dof:
         base["vehicle_model"] = "3dof"
         heading_rng = np.random.default_rng(seed + 2)
+    # Optional subset (PF campaigns): keep a prefix of the Sobol sequence plus
+    # extra points from named regions. Map sizes and seeds above were fixed
+    # from the full design, so every kept scenario is identical to its row in
+    # the full sweep and the two can be joined on ``noise_seed``.
+    keep = _subset_mask(design.get("subset"), vals, ok)
+    headings = heading_rng.uniform(0.0, 360.0, int(ok.sum())) if vehicle_3dof else None
+    heading_of = dict(zip(np.where(ok)[0].tolist(), headings)) if vehicle_3dof else {}
+
     scenarios: list[ScenarioParams] = []
-    for i in np.where(ok)[0]:
+    for i in np.where(ok & keep)[0]:
         c = (vals["beta"][i], vals["correlation_length"][i], vals["dx"][i])
         kw = dict(base)
         kw.update({k: float(vals[k][i]) for k in cont_keys + disc_keys})
         r = int(real[i])
         if vehicle_3dof:
             kw["trajectory_type"] = str(fam[i])
-            kw["heading_deg"] = float(heading_rng.uniform(0.0, 360.0))
+            kw["heading_deg"] = float(heading_of[int(i)])
         kw.update(
             realization=r,
             map_seed=_cell_seed(*c, r, seed),
             noise_seed=seed * 1_000_003 + int(i),
+            pf_seed=seed * 1_000_003 + int(i),
             seed=seed * 1_000_003 + int(i),
             map_npix_fixed=cell_npix[c],
             max_map_npix=cap,
@@ -189,6 +219,7 @@ def sobol_design(design: dict, fixed: dict | None = None) -> tuple[list[Scenario
             {f: int(sum(p.trajectory_type == f for p in scenarios)) for f in families} if vehicle_3dof else None
         ),
         "requested": n,
+        "feasible": int(ok.sum()),
         "accepted": acc,
         "rejected": reasons,
         "n_map_cells": len(cell_npix),
