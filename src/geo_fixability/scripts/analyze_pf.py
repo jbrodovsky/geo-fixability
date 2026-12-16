@@ -165,6 +165,8 @@ def rank_agreement(df: pd.DataFrame, outdir: Path, n_boot: int) -> None:
     }
     targets = {"PF CEP (MSE)": np.log10(df[PF_MSE].to_numpy()), "PF median radial error": np.log10(df[PF_MED].to_numpy())}
     regimes = {"all": (np.zeros(len(df)), [])} | _regimes(df)
+    # Rank agreement where the filter converged, and where it did not.
+    regimes["convergence_rate"] = (df["pf_convergence_rate"].to_numpy(), [0.5, 0.9, 0.999])
     rows = []
     for tname, y in targets.items():
         for pname, x in predictors.items():
