@@ -39,6 +39,14 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 from geo_fixability.metrics import map_information_content
+from geo_fixability.predict_features import (
+    DEFAULT_INS_DRIFT_RATE,
+    TRAJ_SHAPE_PREFIX,
+    Scenario,
+    feature_row,
+    needs_trajectory,
+    scenario_trajectory,
+)
 from geo_fixability.ml import build_xgb_pipeline, build_xgb_quantile_pipeline, compute_shap_values, plot_shap_summary
 
 
@@ -71,6 +79,12 @@ INTERACTION_FEATURES = [
     "cumulative_fim_trace",
     "effective_dof",
     "dx_m",
+]
+
+# Navigation-system settings varied by sweep v2 (absent or fixed in v1)
+NAV_FEATURES = [
+    "ins_drift_rate",   # m/s, INS position drift rate
+    "duration_s",       # s, trajectory duration
 ]
 
 ALL_FEATURES = MAP_FEATURES + TRAJ_FEATURES
@@ -116,7 +130,52 @@ def _load_data(csv_path: str | Path) -> pd.DataFrame:
     if "spatial_diversity_index" not in df.columns:
         df["spatial_diversity_index"] = float("nan")
 
+    # One-hot encode the realised trajectory family (sweep v2+). Columns are
+    # named traj_is_<family> and only used by the "full" feature set.
+    if "trajectory_type" in df.columns:
+        dummies = pd.get_dummies(df["trajectory_type"], prefix=TRAJ_SHAPE_PREFIX.rstrip("_"), dtype=float)
+        df = pd.concat([df, dummies], axis=1)
+
     return df
+
+
+def _traj_shape_features(df: pd.DataFrame) -> list[str]:
+    """One-hot trajectory-family columns created by ``_load_data``, sorted."""
+    return sorted(c for c in df.columns if c.startswith(TRAJ_SHAPE_PREFIX))
+
+
+def _select_features(df: pd.DataFrame, mode: str = "auto") -> list[str]:
+    """
+    Choose model input columns.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Output of ``_load_data``.
+    mode : {"auto", "full"}
+        ``auto`` (legacy): the 9 base features, or the extended set when every
+        interaction feature is present. ``full``: base features plus whichever
+        interaction and navigation (INS drift rate, duration) features are
+        present, plus one-hot trajectory family.
+
+    Returns
+    -------
+    list[str]
+        Feature names; columns that are entirely NaN are dropped.
+    """
+    def has(c: str) -> bool:
+        return c in df.columns and bool(df[c].notna().any())
+
+    if mode == "full":
+        features = ALL_FEATURES + [c for c in INTERACTION_FEATURES if has(c)]
+        features += [c for c in NAV_FEATURES if has(c)]
+        features += _traj_shape_features(df)
+    elif mode == "auto":
+        use_extended = all(has(c) for c in INTERACTION_FEATURES)
+        features = ALL_FEATURES_EXTENDED if use_extended else ALL_FEATURES
+    else:
+        raise ValueError(f"Unknown feature mode: {mode!r}")
+    return [f for f in features if has(f)]
 
 
 def _build_pipeline() -> Pipeline:
@@ -148,18 +207,9 @@ def cmd_analyze(args: argparse.Namespace) -> None:
     df = _load_data(args.csv)
     print(f"  {len(df)} rows after filtering to status=ok")
 
-    # Choose feature set: extended if interaction columns present and non-empty in CSV
-    use_extended = all(
-        c in df.columns and df[c].notna().any() for c in INTERACTION_FEATURES
-    )
-    features = ALL_FEATURES_EXTENDED if use_extended else ALL_FEATURES
-    # Drop any feature columns that are entirely NaN (e.g. spatial_diversity_index
-    # not yet emitted by the current pipeline)
-    features = [f for f in features if f in df.columns and df[f].notna().any()]
-    if use_extended:
-        print(f"  Extended feature set ({len(features)} features, including interaction features)")
-    else:
-        print(f"  Base feature set ({len(features)} features)")
+    feature_mode = getattr(args, "features", "auto")
+    features = _select_features(df, feature_mode)
+    print(f"  Feature set '{feature_mode}' ({len(features)} features): {', '.join(features)}")
 
     model_type = getattr(args, "model_type", "gbr")
 
@@ -274,6 +324,7 @@ def cmd_analyze(args: argparse.Namespace) -> None:
         "target": TARGET,
         "target_transform": "log10",
         "model_type": model_type,
+        "feature_mode": feature_mode,
         "r2_test": float(r2),
         "mae_test_log10": float(mae),
     }
@@ -313,8 +364,21 @@ def cmd_ablation(args: argparse.Namespace) -> None:
 
     y = np.log10(df[TARGET].values)
 
+    groups = dict(_ABLATION_GROUPS)
+    if getattr(args, "features", "auto") == "full":
+        interaction = [c for c in INTERACTION_FEATURES if c in df.columns and df[c].notna().any()]
+        shape = _traj_shape_features(df)
+        if interaction:
+            groups["all_9_plus_interaction"] = ALL_FEATURES + interaction
+        if shape:
+            groups["all_9_plus_traj_shape"] = ALL_FEATURES + shape
+        nav = [c for c in NAV_FEATURES if c in df.columns and df[c].notna().any()]
+        if nav:
+            groups["all_9_plus_nav"] = ALL_FEATURES + nav
+        groups["full"] = _select_features(df, "full")
+
     results: list[dict] = []
-    for group_name, feats in _ABLATION_GROUPS.items():
+    for group_name, feats in groups.items():
         missing = [f for f in feats if f not in df.columns]
         if missing:
             print(f"  Skipping '{group_name}': missing columns {missing}")
@@ -339,7 +403,7 @@ def cmd_ablation(args: argparse.Namespace) -> None:
     baseline_r2 = df_res.loc[df_res["group"] == "all_9", "r2"].values[0]
     df_res["delta_r2"] = df_res["r2"] - baseline_r2
 
-    fig, ax = plt.subplots(figsize=(9, 4))
+    fig, ax = plt.subplots(figsize=(max(9, 1.3 * len(df_res)), 4))
     colors = ["steelblue" if g == "all_9" else "salmon" for g in df_res["group"]]
     ax.bar(df_res["group"], df_res["r2"], color=colors)
     ax.axhline(baseline_r2, color="gray", linestyle="--", linewidth=1)
@@ -360,6 +424,11 @@ def cmd_ablation(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 
+# A column with at most this many distinct values is treated as a grid level
+# (hold out its maximum); otherwise it is continuous (hold out the top decile).
+_MAX_DISCRETE_LEVELS = 20
+
+
 def cmd_crossval(args: argparse.Namespace) -> None:
     """Compare random vs stratified holdout to quantify interpolation/extrapolation gap."""
     outdir = Path(args.outdir)
@@ -369,9 +438,8 @@ def cmd_crossval(args: argparse.Namespace) -> None:
     df = _load_data(args.csv)
     print(f"  {len(df)} rows")
 
-    # Determine feature set
-    use_extended = all(c in df.columns for c in INTERACTION_FEATURES)
-    features = ALL_FEATURES_EXTENDED if use_extended else ALL_FEATURES
+    features = _select_features(df, getattr(args, "features", "auto"))
+    print(f"  {len(features)} features: {', '.join(features)}")
 
     X = df[features].values
     y = np.log10(df[TARGET].values)
@@ -390,20 +458,22 @@ def cmd_crossval(args: argparse.Namespace) -> None:
         results.append({"strategy": f"random_seed{seed}", "type": "interpolation", "r2": r2, "mae": mae})
         print(f"  random_seed{seed}:  R²={r2:.4f}  MAE={mae:.4f}")
 
-    # Stratified holdout — withhold entire levels of key parameters
-    stratifications: list[tuple[str, str, object]] = []
-    if "dx_m" in df.columns:
-        dx_max = df["dx_m"].max()
-        stratifications.append(("dx_m", f"dx={dx_max:.0f}m", dx_max))
-    if "beta" in df.columns:
-        beta_max = df["beta"].max()
-        stratifications.append(("beta", f"beta={beta_max}", beta_max))
-    if "sigma_init_m" in df.columns:
-        sigma_max = df["sigma_init_m"].max()
-        stratifications.append(("sigma_init_m", f"sigma_init={sigma_max:.0f}m", sigma_max))
+    # Stratified holdout — withhold the top level of a gridded parameter, or the
+    # top decile of a continuously sampled one (e.g. Sobol designs).
+    def _top_mask(col: str, unit: str, fmt: str) -> tuple[str, pd.Series]:
+        vals = df[col]
+        if vals.nunique() <= _MAX_DISCRETE_LEVELS:
+            top = vals.max()
+            return f"{col.removesuffix('_m')}={top:{fmt}}{unit}", vals == top
+        cut = vals.quantile(0.9)
+        return f"{col.removesuffix('_m')}>={cut:{fmt}}{unit}", vals >= cut
 
-    for col, label, val in stratifications:
-        mask_test = df[col] == val
+    stratifications: list[tuple[str, pd.Series]] = []
+    for col, unit, fmt in [("dx_m", "m", ".0f"), ("beta", "", "g"), ("sigma_init_m", "m", ".0f")]:
+        if col in df.columns:
+            stratifications.append(_top_mask(col, unit, fmt))
+
+    for label, mask_test in stratifications:
         n_test = int(mask_test.sum())
         n_train = int((~mask_test).sum())
         if n_test < 10:
@@ -470,8 +540,8 @@ def cmd_quantile(args: argparse.Namespace) -> None:
     df = _load_data(args.csv)
     print(f"  {len(df)} rows")
 
-    use_extended = all(c in df.columns for c in INTERACTION_FEATURES)
-    features = ALL_FEATURES_EXTENDED if use_extended else ALL_FEATURES
+    features = _select_features(df, getattr(args, "features", "auto"))
+    print(f"  {len(features)} features: {', '.join(features)}")
 
     X = df[features].values
     y = np.log10(df[TARGET].values)
@@ -581,7 +651,7 @@ def cmd_scaling_law(args: argparse.Namespace) -> None:
     if missing:
         raise ValueError(f"Missing columns for scaling law: {missing}")
 
-    X_full = df[ALL_FEATURES].values
+    X_full = df[_select_features(df, getattr(args, "features", "auto"))].values
     y = np.log10(df[TARGET].values)
     X_train, X_test, y_train, y_test = train_test_split(
         X_full, y, test_size=0.2, random_state=42
@@ -708,6 +778,33 @@ def _load_model(model_path: str | Path):
     return pipe
 
 
+def _model_features(pipe) -> list[str]:
+    """Input columns of a model loaded by ``_load_model`` (legacy 9 if no metadata)."""
+    saved = getattr(pipe, "_saved_features", None)
+    return list(saved) if saved is not None else list(ALL_FEATURES)
+
+
+def _scenario_note(features: list[str], sc: Scenario) -> str:
+    """Title fragment naming the v2 settings a model actually uses."""
+    parts = []
+    if "ins_drift_rate" in features:
+        parts.append(f"INS drift={sc.ins_drift_rate * 3600:.0f} m/hr")
+    if any(f.startswith(TRAJ_SHAPE_PREFIX) for f in features):
+        parts.append(sc.trajectory_type)
+    return ("  " + "  ".join(parts)) if parts else ""
+
+
+def _file_tag(pipe, ins_drift_rate: float, trajectory_type: str) -> str:
+    """Filename suffix for v2 settings the model uses (empty for legacy models)."""
+    features = _model_features(pipe)
+    tag = ""
+    if "ins_drift_rate" in features:
+        tag += f"_drift{ins_drift_rate * 3600:.0f}mhr"
+    if any(f.startswith(TRAJ_SHAPE_PREFIX) for f in features):
+        tag += f"_{trajectory_type}"
+    return tag
+
+
 def _predict_and_plot(
     *,
     terrain: np.ndarray,
@@ -721,6 +818,8 @@ def _predict_and_plot(
     speeds: np.ndarray,
     durations: np.ndarray,
     plot_slices: bool,
+    ins_drift_rate: float = DEFAULT_INS_DRIFT_RATE,
+    trajectory_type: str = "star",
 ) -> np.ndarray:
     """
     Core prediction + plotting logic.  Returns the (n_speeds, n_durations)
@@ -732,20 +831,12 @@ def _predict_and_plot(
     print(f"\n[{terrain_label}]  shape={terrain.shape}  dx={dx:.1f} m  σ_meas={sigma_meas}")
     map_metrics = map_information_content(terrain, dx=dx, sigma_meas=sigma_meas)
 
-    # Use the feature list saved with the model (handles models trained without
-    # spatial_diversity_index or other features not present in training data).
-    saved_features: list[str] | None = getattr(pipe, "_saved_features", None)
-    if saved_features is not None:
-        map_feat_names = [f for f in saved_features if f in MAP_FEATURES]
-        traj_feat_names = [f for f in saved_features if f in TRAJ_FEATURES]
-    else:
-        map_feat_names = MAP_FEATURES
-        traj_feat_names = TRAJ_FEATURES
-
-    for k in map_feat_names:
-        val = map_metrics.get(k, float("nan"))
-        print(f"  {k}: {val:.4g}")
-    map_feat_values = [map_metrics.get(k, float("nan")) for k in map_feat_names]
+    # Build rows in the model's own feature order (legacy 9 or sweep-v2 "full").
+    features = _model_features(pipe)
+    for k in features:
+        if k in MAP_FEATURES:
+            print(f"  {k}: {map_metrics.get(k, float('nan')):.4g}")
+    note = _scenario_note(features, Scenario(1.0, 1.0, sigma_init, ins_drift_rate, trajectory_type))
 
     # Build speed × duration prediction grid
     spd_grid, dur_grid = np.meshgrid(speeds, durations, indexing="ij")
@@ -755,16 +846,14 @@ def _predict_and_plot(
 
     for i in range(n_speeds):
         for j in range(n_durations):
-            traj_vals = [
-                float(spd_grid[i, j]),      # speed_m_s
-                float(dist_grid[i, j]),     # total_distance_m
-                float(sigma_init),          # sigma_init_m
-            ]
-            # Only include trajectory features that the model was trained on
-            traj_row = [traj_vals[["speed_m_s", "total_distance_m", "sigma_init_m"].index(f)]
-                        for f in traj_feat_names]
-            row = map_feat_values + traj_row
-            predictions[i, j] = 10 ** pipe.predict(np.array([row]))[0]
+            sc = Scenario(
+                speed=float(spd_grid[i, j]), duration=float(dur_grid[i, j]),
+                sigma_init=float(sigma_init), ins_drift_rate=ins_drift_rate,
+                trajectory_type=trajectory_type,
+            )
+            row = feature_row(features, map_metrics, sc, dx=dx,
+                              field=terrain, sigma_meas=sigma_meas)
+            predictions[i, j] = 10 ** pipe.predict(row[None, :])[0]
 
     # ── Heatmap ──────────────────────────────────────────────────────────
     fig, ax = plt.subplots(figsize=(8, 6))
@@ -774,7 +863,7 @@ def _predict_and_plot(
     ax.set_ylabel("Speed (m/s)")
     ax.set_title(
         f"Predicted fix CEP — {terrain_label}\n"
-        f"σ₀={sigma_init:.0f} m  dx={dx:.0f} m  σ_meas={sigma_meas}"
+        f"σ₀={sigma_init:.0f} m  dx={dx:.0f} m  σ_meas={sigma_meas}{note}"
     )
     # Cell annotations
     threshold = predictions.max() * 0.6
@@ -785,14 +874,15 @@ def _predict_and_plot(
             ax.text(dur, spd, txt, ha="center", va="center",
                     fontsize=8, color="white" if val < threshold else "black")
     fig.tight_layout()
-    heatmap_png = outdir / f"{terrain_name}_sigma{int(sigma_init)}.png"
+    ftag = _file_tag(pipe, ins_drift_rate, trajectory_type)
+    heatmap_png = outdir / f"{terrain_name}_sigma{int(sigma_init)}{ftag}.png"
     fig.savefig(heatmap_png, dpi=150)
     plt.close(fig)
     print(f"  Heatmap → {heatmap_png}")
 
     # ── Slice plots (combined 2-panel) ────────────────────────────────────
     if plot_slices:
-        tag = f"{terrain_name}_sigma{int(sigma_init)}"
+        tag = f"{terrain_name}_sigma{int(sigma_init)}{ftag}"
         fig, (ax_dur, ax_spd) = plt.subplots(1, 2, figsize=(13, 5))
 
         for i, spd in enumerate(speeds):
@@ -813,7 +903,7 @@ def _predict_and_plot(
         ax_spd.legend(title="Duration", fontsize=8)
         ax_spd.grid(True, alpha=0.3)
 
-        fig.suptitle(f"σ₀={sigma_init:.0f} m  Δx={dx:.0f} m", fontsize=10)
+        fig.suptitle(f"σ₀={sigma_init:.0f} m  Δx={dx:.0f} m{note}", fontsize=10)
         fig.tight_layout()
         slices_png = outdir / f"{tag}_slices.png"
         fig.savefig(slices_png, dpi=150)
@@ -869,6 +959,8 @@ def cmd_predict(args: argparse.Namespace) -> None:
         speeds=speeds,
         durations=durations,
         plot_slices=args.plot_slices,
+        ins_drift_rate=args.ins_drift_rate,
+        trajectory_type=args.trajectory_type,
     )
 
 
@@ -914,6 +1006,8 @@ def cmd_predict_presets(args: argparse.Namespace) -> None:
                 speeds=speeds,
                 durations=durations,
                 plot_slices=args.plot_slices,
+                ins_drift_rate=args.ins_drift_rate,
+                trajectory_type=args.trajectory_type,
             )
         except Exception as exc:  # noqa: BLE001
             print(f"  ERROR for {name}: {exc}")
@@ -963,6 +1057,8 @@ def _fixability_raster(
     n_arms: int = 8,
     stride_px: int | None = None,
     min_window_px: int = 64,
+    ins_drift_rate: float = DEFAULT_INS_DRIFT_RATE,
+    trajectory_type: str = "star",
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Sliding-window ML prediction of fix CEP across the terrain.
@@ -992,6 +1088,10 @@ def _fixability_raster(
         Grid stride in pixels.  Default: window_px // 4.
     min_window_px : int
         Minimum patch side [px] for reliable spectral analysis.
+    ins_drift_rate : float
+        INS drift rate [m/s]; used only if the model takes it as input.
+    trajectory_type : str
+        Trajectory family; non-star families size the patch to the flown path.
 
     Returns
     -------
@@ -1000,15 +1100,24 @@ def _fixability_raster(
     col_px : ndarray (n_x,)    — pixel col index of each prediction
     """
     ny, nx = terrain.shape
-    D = speed * duration / (2.0 * n_arms)
-    window_px = max(min_window_px, int(round(2.0 * D / dx)))
+    features = _model_features(pipe)
+    sc = Scenario(speed=speed, duration=duration, sigma_init=sigma_init,
+                  ins_drift_rate=ins_drift_rate, trajectory_type=trajectory_type)
+    positions = times = None
+    if trajectory_type != "star" or needs_trajectory(features):
+        positions, times = scenario_trajectory(sc)
+    if trajectory_type == "star":
+        D = speed * duration / (2.0 * n_arms)
+        window_px = max(min_window_px, int(round(2.0 * D / dx)))
+    else:
+        extent = float(np.abs(positions).max())  # half-width of the flown path [m]
+        window_px = max(min_window_px, int(np.ceil(2.0 * extent / dx)))
     half_w = window_px // 2
     if stride_px is None:
         stride_px = max(4, window_px // 4)
 
     rows = np.arange(half_w, ny - half_w, stride_px)
     cols = np.arange(half_w, nx - half_w, stride_px)
-    total_dist = speed * duration
     cep = np.full((len(rows), len(cols)), np.nan)
 
     n_total = len(rows) * len(cols)
@@ -1028,18 +1137,9 @@ def _fixability_raster(
                 continue
             patch = (patch - patch.mean()) / std
             m = map_information_content(patch, dx=dx, sigma_meas=sigma_meas)
-            saved = getattr(pipe, "_saved_features", None)
-            if saved is not None:
-                map_f = [f for f in saved if f in MAP_FEATURES]
-                traj_f = [f for f in saved if f in TRAJ_FEATURES]
-                traj_lookup = {"speed_m_s": speed,
-                               "total_distance_m": total_dist,
-                               "sigma_init_m": sigma_init}
-                feat = [m.get(k, float("nan")) for k in map_f] + \
-                       [traj_lookup[k] for k in traj_f]
-            else:
-                feat = [m[k] for k in MAP_FEATURES] + [speed, total_dist, sigma_init]
-            cep[i, j] = 10.0 ** pipe.predict(np.array([feat]))[0]
+            row = feature_row(features, m, sc, dx=dx, field=patch, sigma_meas=sigma_meas,
+                              positions=positions, times=times)
+            cep[i, j] = 10.0 ** pipe.predict(row[None, :])[0]
             done += 1
             if done in report_at:
                 print(f"    {done}/{n_total} ({100 * done // n_total}%)",
@@ -1145,6 +1245,7 @@ def _run_map(
             sigma_meas=args.sigma_meas, sigma_init=args.sigma_init,
             pipe=pipe, speed=speed, duration=duration,
             stride_px=args.stride_px, min_window_px=args.min_window_px,
+            ins_drift_rate=args.ins_drift_rate, trajectory_type=args.trajectory_type,
         )
 
         log_cep = np.log10(np.where(np.isfinite(cep), np.clip(cep, 0.1, None), np.nan))
@@ -1178,15 +1279,17 @@ def _run_map(
         ax.set_xlabel("East (km)", fontsize=8)
         ax.set_ylabel("South (km)", fontsize=8)
         D_arm = speed * duration / 16.0
+        note = _scenario_note(_model_features(pipe), Scenario(
+            speed, duration, args.sigma_init, args.ins_drift_rate, args.trajectory_type))
         ax.set_title(
             f"Predicted fix CEP — {label}\n"
-            f"v={speed:.0f} m/s  T={duration:.0f} s  D={D_arm:.0f} m  σ₀={args.sigma_init:.0f} m",
+            f"v={speed:.0f} m/s  T={duration:.0f} s  D={D_arm:.0f} m  σ₀={args.sigma_init:.0f} m{note}",
             fontsize=9,
         )
         fig.tight_layout()
         maps_png = (outdir /
                     f"{terrain_name}_fixability_T{int(duration)}_sigma{int(args.sigma_init)}"
-                    f"_v{int(speed)}.png")
+                    f"_v{int(speed)}{_file_tag(pipe, args.ins_drift_rate, args.trajectory_type)}.png")
         fig.savefig(maps_png, dpi=150)
         plt.close(fig)
         print(f"Saved {maps_png}")
@@ -1273,6 +1376,12 @@ def main() -> None:
         help="Path to experiment results CSV.",
     )
     p_analyze.add_argument(
+        "--features", choices=["auto", "full"], default="auto",
+        help="Model inputs. 'auto': 9 base features (extended set only if all "
+             "interaction columns exist). 'full': base + available interaction "
+             "features + INS drift rate and duration + one-hot trajectory_type.",
+    )
+    p_analyze.add_argument(
         "--outdir", default="data/analysis",
         help="Directory for output plots and model.",
     )
@@ -1312,6 +1421,16 @@ def main() -> None:
     p_predict.add_argument(
         "--sigma-init", type=float, default=500.0, dest="sigma_init",
         help="Initial position uncertainty 1-sigma [m].",
+    )
+    p_predict.add_argument(
+        "--ins-drift-rate", type=float, default=DEFAULT_INS_DRIFT_RATE, dest="ins_drift_rate",
+        help="INS drift rate [m/s] (used only by models trained with it; sweep v2 "
+             "range 0.0139-0.556).",
+    )
+    p_predict.add_argument(
+        "--trajectory-type", default="star", dest="trajectory_type",
+        choices=["star", "lawnmower", "transect", "random_waypoints", "figure8", "dubins"],
+        help="Trajectory family (one-hot input for sweep-v2 'full' models).",
     )
     p_predict.add_argument(
         "--model", default="data/theoretical/analysis/model.pkl",
@@ -1355,6 +1474,16 @@ def main() -> None:
     p_presets.add_argument(
         "--sigma-init", type=float, default=500.0, dest="sigma_init",
         help="Initial position uncertainty 1-sigma [m].",
+    )
+    p_presets.add_argument(
+        "--ins-drift-rate", type=float, default=DEFAULT_INS_DRIFT_RATE, dest="ins_drift_rate",
+        help="INS drift rate [m/s] (used only by models trained with it; sweep v2 "
+             "range 0.0139-0.556).",
+    )
+    p_presets.add_argument(
+        "--trajectory-type", default="star", dest="trajectory_type",
+        choices=["star", "lawnmower", "transect", "random_waypoints", "figure8", "dubins"],
+        help="Trajectory family (one-hot input for sweep-v2 'full' models).",
     )
     p_presets.add_argument(
         "--model", default="data/theoretical/analysis/model.pkl",
@@ -1409,6 +1538,16 @@ def main() -> None:
         help="Initial position uncertainty 1-sigma [m].",
     )
     p_map.add_argument(
+        "--ins-drift-rate", type=float, default=DEFAULT_INS_DRIFT_RATE, dest="ins_drift_rate",
+        help="INS drift rate [m/s] (used only by models trained with it; sweep v2 "
+             "range 0.0139-0.556).",
+    )
+    p_map.add_argument(
+        "--trajectory-type", default="star", dest="trajectory_type",
+        choices=["star", "lawnmower", "transect", "random_waypoints", "figure8", "dubins"],
+        help="Trajectory family (one-hot input for sweep-v2 'full' models).",
+    )
+    p_map.add_argument(
         "--model", default="data/theoretical/analysis/model.pkl",
         help="Path to trained model pickle.",
     )
@@ -1456,6 +1595,16 @@ def main() -> None:
         help="Initial position uncertainty 1-sigma [m].",
     )
     p_map_presets.add_argument(
+        "--ins-drift-rate", type=float, default=DEFAULT_INS_DRIFT_RATE, dest="ins_drift_rate",
+        help="INS drift rate [m/s] (used only by models trained with it; sweep v2 "
+             "range 0.0139-0.556).",
+    )
+    p_map_presets.add_argument(
+        "--trajectory-type", default="star", dest="trajectory_type",
+        choices=["star", "lawnmower", "transect", "random_waypoints", "figure8", "dubins"],
+        help="Trajectory family (one-hot input for sweep-v2 'full' models).",
+    )
+    p_map_presets.add_argument(
         "--model", default="data/theoretical/analysis/model.pkl",
         help="Path to trained model pickle.",
     )
@@ -1491,6 +1640,12 @@ def main() -> None:
         help="Path to experiment results CSV.",
     )
     p_ablation.add_argument(
+        "--features", choices=["auto", "full"], default="auto",
+        help="Model inputs. 'auto': 9 base features (extended set only if all "
+             "interaction columns exist). 'full': base + available interaction "
+             "features + INS drift rate and duration + one-hot trajectory_type.",
+    )
+    p_ablation.add_argument(
         "--outdir", default="data/theoretical/analysis",
         help="Directory for output CSV and figure.",
     )
@@ -1504,6 +1659,12 @@ def main() -> None:
     p_crossval.add_argument(
         "--csv", default="data/experiments/star_trajectory_results.csv",
         help="Path to experiment results CSV.",
+    )
+    p_crossval.add_argument(
+        "--features", choices=["auto", "full"], default="auto",
+        help="Model inputs. 'auto': 9 base features (extended set only if all "
+             "interaction columns exist). 'full': base + available interaction "
+             "features + INS drift rate and duration + one-hot trajectory_type.",
     )
     p_crossval.add_argument(
         "--outdir", default="data/theoretical/analysis",
@@ -1521,6 +1682,12 @@ def main() -> None:
         help="Path to experiment results CSV.",
     )
     p_quantile.add_argument(
+        "--features", choices=["auto", "full"], default="auto",
+        help="Model inputs. 'auto': 9 base features (extended set only if all "
+             "interaction columns exist). 'full': base + available interaction "
+             "features + INS drift rate and duration + one-hot trajectory_type.",
+    )
+    p_quantile.add_argument(
         "--outdir", default="data/theoretical/analysis",
         help="Directory for output models and figures.",
     )
@@ -1534,6 +1701,12 @@ def main() -> None:
     p_sl.add_argument(
         "--csv", default="data/experiments/star_trajectory_results.csv",
         help="Path to experiment results CSV.",
+    )
+    p_sl.add_argument(
+        "--features", choices=["auto", "full"], default="auto",
+        help="Model inputs. 'auto': 9 base features (extended set only if all "
+             "interaction columns exist). 'full': base + available interaction "
+             "features + INS drift rate and duration + one-hot trajectory_type.",
     )
     p_sl.add_argument(
         "--outdir", default="data/theoretical/analysis",

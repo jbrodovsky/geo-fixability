@@ -38,6 +38,15 @@ from geo_fixability.trajectory import star_trajectory
 from geo_fixability.terrain import load_terrain_patch
 from geo_fixability.metrics import map_information_content
 from geo_fixability.features import patch_heterogeneity
+from geo_fixability.predict_features import (
+    DEFAULT_INS_DRIFT_RATE,
+    Scenario,
+    feature_row,
+    scenario_trajectory,
+)
+from geo_fixability.trajectory import ins_error_model, sigma_a_for_drift
+
+_TRAJECTORY_FAMILIES = ["star", "lawnmower", "transect", "random_waypoints", "figure8", "dubins"]
 
 
 # ---------------------------------------------------------------------------
@@ -67,6 +76,21 @@ def _load_model(model_path: Path):
         return pickle.load(f)
 
 
+def _uses_v2_physics(feature_names: list[str]) -> bool:
+    """Models trained on sweep v2 (INS4 error model, 3DOF vehicle) take INS drift as input."""
+    return "ins_drift_rate" in feature_names
+
+
+def _predict_log_cep(model, feature_names: list[str], row: dict, patch: np.ndarray,
+                     dx: float, sigma_meas: float, sc: Scenario) -> float | None:
+    """Model prediction of log10 CEP for one patch, or None if a feature is NaN."""
+    vec = feature_row(feature_names, row, sc, dx=dx, field=patch, sigma_meas=sigma_meas,
+                      positions=row.get("_positions"), times=row.get("_times"))
+    if np.isnan(vec).any():
+        return None
+    return float(model.predict(vec[None, :])[0])
+
+
 def _load_feature_names(model_path: Path) -> list[str]:
     meta_path = model_path.with_name("model_meta.json")
     if meta_path.exists():
@@ -84,9 +108,16 @@ def run_pcrb_on_patch(
     n_arms: int,
     sigma_init: float,
     dt: float = 1.0,
+    ins_drift_rate: float | None = None,
+    trajectory_type: str = "star",
 ) -> dict[str, float]:
     """
     Compute PCRB CEP for one (field, trajectory) scenario.
+
+    With ``ins_drift_rate=None`` this is the legacy bound (star trajectory,
+    fixed Q = I m²). Otherwise it matches sweep v2: the 3DOF vehicle flies
+    ``trajectory_type`` and the 4-state INS error model is calibrated to
+    ``ins_drift_rate``.
 
     Parameters
     ----------
@@ -106,21 +137,34 @@ def run_pcrb_on_patch(
         Initial position uncertainty 1-sigma [m].
     dt : float
         Time step [s]. Default 1.0.
+    ins_drift_rate : float or None
+        INS drift rate [m/s]; None selects the legacy bound.
+    trajectory_type : str
+        Trajectory family (v2 physics only).
 
     Returns
     -------
     dict with map metric keys plus:
         ``speed_m_s``, ``total_distance_m``, ``sigma_init_m``,
-        ``pcrb_cep_actual_m`` (true PCRB CEP).
+        ``pcrb_cep_actual_m`` (true PCRB CEP), and the flown trajectory as
+        ``_positions`` / ``_times``.
     """
-    D = speed * duration / (2.0 * n_arms)
-    positions, times = star_trajectory(D=D, speed=speed, dt=dt, n_arms=n_arms)
-
     P_init = np.eye(2) * sigma_init ** 2
-    Q = np.eye(2) * 1.0   # minimal process noise for bound computation
+    if ins_drift_rate is None:
+        D = speed * duration / (2.0 * n_arms)
+        positions, times = star_trajectory(D=D, speed=speed, dt=dt, n_arms=n_arms)
+        Q = np.eye(2) * 1.0   # minimal process noise for bound computation
+        F = None
+    else:
+        positions, times = scenario_trajectory(Scenario(
+            speed=speed, duration=duration, sigma_init=sigma_init,
+            ins_drift_rate=ins_drift_rate, trajectory_type=trajectory_type, dt=dt,
+        ))
+        sigma_a, _ = sigma_a_for_drift(ins_drift_rate, eval_time=3600.0, dt=dt)
+        F, Q = ins_error_model(sigma_a, dt)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        P_traj = pcrb_trajectory(positions, field, dx, sigma_meas, P_init, Q)
+        P_traj = pcrb_trajectory(positions, field, dx, sigma_meas, P_init, Q, F=F)
 
     metrics = navigation_improvement(P_traj)
     map_info = map_information_content(field, dx=dx, sigma_meas=sigma_meas)
@@ -131,6 +175,8 @@ def run_pcrb_on_patch(
         "total_distance_m": speed * duration,
         "sigma_init_m": sigma_init,
         "pcrb_cep_actual_m": metrics["cep_final_m"],
+        "_positions": positions,
+        "_times": times,
     }
 
 
@@ -149,6 +195,8 @@ def validate_preset(
     n_arms: int,
     dt: float,
     verbose: bool,
+    ins_drift_rate: float = DEFAULT_INS_DRIFT_RATE,
+    trajectory_type: str = "star",
 ) -> pd.DataFrame:
     """
     Run PCRB validation for one named terrain preset.
@@ -169,8 +217,8 @@ def validate_preset(
         return pd.DataFrame()
 
     ny, nx = field_full.shape
-    rng = np.random.default_rng(0)
     records: list[dict] = []
+    v2 = _uses_v2_physics(feature_names)
 
     for speed in speeds:
         for duration in durations:
@@ -194,17 +242,19 @@ def validate_preset(
                     row = run_pcrb_on_patch(
                         patch, dx, sigma_meas, speed, duration,
                         n_arms, sigma_init, dt,
+                        ins_drift_rate=ins_drift_rate if v2 else None,
+                        trajectory_type=trajectory_type,
                     )
                 except Exception as exc:
                     if verbose:
                         print(f"    skip ({speed},{duration},{seed}): {exc}")
                     continue
 
-                # Model prediction — use only features the model knows
-                feat_vec = [row.get(f, np.nan) for f in feature_names]
-                if any(np.isnan(v) for v in feat_vec):
+                sc = Scenario(speed=speed, duration=duration, sigma_init=sigma_init,
+                              ins_drift_rate=ins_drift_rate, trajectory_type=trajectory_type, dt=dt)
+                log_cep_pred = _predict_log_cep(model, feature_names, row, patch, dx, sigma_meas, sc)
+                if log_cep_pred is None:
                     continue
-                log_cep_pred = float(model.predict(np.array([feat_vec]))[0])
                 cep_pred = 10.0 ** log_cep_pred
 
                 records.append({
@@ -214,6 +264,8 @@ def validate_preset(
                     "speed_m_s": speed,
                     "duration_s": duration,
                     "seed": seed,
+                    "ins_drift_rate": ins_drift_rate if v2 else np.nan,
+                    "trajectory_type": trajectory_type if v2 else "star",
                     "pcrb_cep_actual_m": row["pcrb_cep_actual_m"],
                     "pcrb_cep_predicted_m": cep_pred,
                 })
@@ -314,6 +366,13 @@ def _compute_terrain_diagnostics(field: np.ndarray) -> dict[str, float]:
     return {"skewness": skew, "heterogeneity": het, "powerlaw_r2": powerlaw_r2}
 
 
+def _physics_label(v2: bool, args: argparse.Namespace) -> str:
+    if not v2:
+        return "legacy (star, fixed Q)"
+    return (f"sweep v2 (INS4, drift {args.ins_drift_rate * 3600:.0f} m/hr, "
+            f"3DOF {args.trajectory_type})")
+
+
 def cmd_correction(args: argparse.Namespace) -> None:
     """
     Diagnostic-driven correction framework (Task 15).
@@ -332,6 +391,8 @@ def cmd_correction(args: argparse.Namespace) -> None:
     model = _load_model(model_path)
     feature_names = _load_feature_names(model_path)
     print(f"Loaded model from {model_path}")
+    v2 = _uses_v2_physics(feature_names)
+    print(f"  Reference PCRB physics: {_physics_label(v2, args)}")
 
     preset_names = args.presets or list(PRESETS.keys())
     speeds = args.speeds
@@ -381,14 +442,20 @@ def cmd_correction(args: argparse.Namespace) -> None:
                         row = run_pcrb_on_patch(
                             patch, dx, args.sigma_meas, speed, duration,
                             args.n_arms, args.sigma_init, args.dt,
+                            ins_drift_rate=args.ins_drift_rate if v2 else None,
+                            trajectory_type=args.trajectory_type,
                         )
                     except Exception:
                         continue
 
-                    feat_vec = [row.get(f, np.nan) for f in feature_names]
-                    if any(np.isnan(v) for v in feat_vec):
+                    sc = Scenario(speed=speed, duration=duration, sigma_init=args.sigma_init,
+                                  ins_drift_rate=args.ins_drift_rate,
+                                  trajectory_type=args.trajectory_type, dt=args.dt)
+                    log_pred = _predict_log_cep(model, feature_names, row, patch, dx,
+                                                args.sigma_meas, sc)
+                    if log_pred is None:
                         continue
-                    cep_pred = 10.0 ** float(model.predict(np.array([feat_vec]))[0])
+                    cep_pred = 10.0 ** log_pred
                     cep_actual = row["pcrb_cep_actual_m"]
                     if cep_pred <= 0 or cep_actual <= 0:
                         continue
@@ -482,15 +549,15 @@ def cmd_correction(args: argparse.Namespace) -> None:
             sc = scaler_cls()
             field_norm = sc.fit_transform(field_full.reshape(-1, 1)).reshape(field_full.shape)
             map_info = map_information_content(field_norm, dx=dx, sigma_meas=args.sigma_meas)
-            feat_vals = [map_info.get(f, np.nan) for f in feature_names
-                         if f not in ("speed_m_s", "total_distance_m", "sigma_init_m")]
             # Use median speed/duration/sigma for comparison
-            speed_med = float(np.median(speeds))
-            dur_med = float(np.median(durations))
-            feat_vec = feat_vals + [speed_med, speed_med * dur_med, args.sigma_init]
-            if len(feat_vec) != len(feature_names) or any(np.isnan(v) for v in feat_vec):
+            sc = Scenario(speed=float(np.median(speeds)), duration=float(np.median(durations)),
+                          sigma_init=args.sigma_init, ins_drift_rate=args.ins_drift_rate,
+                          trajectory_type=args.trajectory_type, dt=args.dt)
+            log_pred = _predict_log_cep(model, feature_names, map_info, field_norm, dx,
+                                        args.sigma_meas, sc)
+            if log_pred is None:
                 continue
-            cep_pred = 10.0 ** float(model.predict(np.array([feat_vec]))[0])
+            cep_pred = 10.0 ** log_pred
             norm_records.append({"preset": name, "normalizer": norm_name, "cep_pred_m": cep_pred,
                                   "gradient_rms": map_info.get("gradient_rms", np.nan)})
 
@@ -576,6 +643,14 @@ def main() -> None:
         help="Trajectory time step [s].",
     )
     parser.add_argument(
+        "--ins-drift-rate", type=float, default=DEFAULT_INS_DRIFT_RATE, dest="ins_drift_rate",
+        help="INS drift rate [m/s] for v2 models (prediction input and reference PCRB).",
+    )
+    parser.add_argument(
+        "--trajectory-type", default="star", dest="trajectory_type",
+        choices=_TRAJECTORY_FAMILIES, help="Trajectory family for v2 models.",
+    )
+    parser.add_argument(
         "--model", default="data/theoretical/analysis/model.pkl",
         help="Path to trained model pickle.",
     )
@@ -606,6 +681,10 @@ def main() -> None:
     p_correction.add_argument("--n-seeds", type=int, default=5, dest="n_seeds")
     p_correction.add_argument("--n-arms", type=int, default=8, dest="n_arms")
     p_correction.add_argument("--dt", type=float, default=1.0)
+    p_correction.add_argument("--ins-drift-rate", type=float, default=DEFAULT_INS_DRIFT_RATE,
+                              dest="ins_drift_rate")
+    p_correction.add_argument("--trajectory-type", default="star", dest="trajectory_type",
+                              choices=_TRAJECTORY_FAMILIES)
     p_correction.add_argument("--model", default="data/theoretical/analysis/model.pkl")
     p_correction.add_argument("--outdir", default="data/validation")
 
@@ -629,6 +708,7 @@ def main() -> None:
     feature_names = _load_feature_names(model_path)
     print(f"Loaded model from {model_path}")
     print(f"  Feature names: {feature_names}")
+    print(f"  Reference PCRB physics: {_physics_label(_uses_v2_physics(feature_names), args)}")
 
     preset_names = args.presets or list(PRESETS.keys())
     all_frames: list[pd.DataFrame] = []
@@ -653,6 +733,8 @@ def main() -> None:
             n_arms=args.n_arms,
             dt=args.dt,
             verbose=not args.quiet,
+            ins_drift_rate=args.ins_drift_rate,
+            trajectory_type=args.trajectory_type,
         )
         if not df_preset.empty:
             all_frames.append(df_preset)
