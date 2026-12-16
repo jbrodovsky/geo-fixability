@@ -1,0 +1,67 @@
+"""Cached map quantities must give exactly the uncached results (#58)."""
+
+import numpy as np
+import pytest
+
+from geo_fixability.features import extract_all_features
+from geo_fixability.mapcache import prepare_map
+from geo_fixability.mapping import generate_field_spectral
+from geo_fixability.metrics import map_information_content
+from geo_fixability.navigation import pcrb_trajectory
+from geo_fixability.pipeline import ScenarioParams, run_scenario
+from geo_fixability.trajectory import ins_error_model
+
+DX = 20.0
+
+
+@pytest.fixture(scope="module")
+def field():
+    np.random.seed(3)
+    return generate_field_spectral((192, 192), beta=2.0, correlation_length=12.0)
+
+
+@pytest.fixture(scope="module")
+def path():
+    t = np.arange(0.0, 200.0)
+    pos = np.column_stack([4.0 * t - 400.0, 300.0 * np.sin(t / 30.0)])
+    return pos, t
+
+
+@pytest.mark.parametrize("sigma_meas", [0.05, 0.5])
+def test_map_metrics_identical(field, sigma_meas):
+    prepared = prepare_map(field, DX)
+    assert prepared.metrics(sigma_meas) == map_information_content(field, dx=DX, sigma_meas=sigma_meas)
+
+
+def test_pcrb_identical(field, path):
+    pos, _ = path
+    prepared = prepare_map(field, DX)
+    F, Q = ins_error_model(0.01, 1.0)
+    P0 = np.eye(2) * 200.0**2
+    a = pcrb_trajectory(pos, field, DX, 0.1, P0, Q, F=F)
+    b = pcrb_trajectory(pos, field, DX, 0.1, P0, Q, F=F, gradients=prepared.gradients)
+    np.testing.assert_array_equal(a, b)
+
+
+def test_features_identical(field, path):
+    pos, t = path
+    prepared = prepare_map(field, DX)
+    a = extract_all_features(pos, t, field, DX, 0.1)
+    b = extract_all_features(pos, t, field, DX, 0.1, gradients=prepared.gradients, map_base=prepared.base)
+    assert a == b
+
+
+def test_pipeline_uses_one_prepared_map_per_field():
+    """Two scenarios on one map reuse the prepared map and still differ in output."""
+    from geo_fixability import pipeline
+
+    common = dict(speed=5.0, duration=120.0, ins_drift_rate=0.1, beta=2.0, correlation_length=300.0,
+                  dx=25.0, dt=1.0, seed=7, map_seed=11, map_npix_fixed=128)
+    pipeline._PREPARED_CACHE.clear()
+    r1 = run_scenario(ScenarioParams(sigma_init=100.0, sigma_meas=0.05, **common))
+    r2 = run_scenario(ScenarioParams(sigma_init=100.0, sigma_meas=0.5, **common))
+    assert r1["status"] == r2["status"] == "ok"
+    assert len(pipeline._PREPARED_CACHE) == 1
+    assert r1["gradient_rms"] == r2["gradient_rms"]
+    assert r2["localization_bound_m"] == pytest.approx(10.0 * r1["localization_bound_m"])
+    assert r2["final_cep_m"] > r1["final_cep_m"]
