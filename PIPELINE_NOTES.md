@@ -191,3 +191,26 @@ print(r['cep_improvement_ratio'])   # ~1677×
 ```
 
 After the sweep CSV exists, the existing `analyze-results` CLI trains an XGBoost model on it and generates SHAP importance plots — that's the next step in the pipeline (currently in `run_pipeline.sh` step 5).
+
+## Leak-free evaluation (`evaluate-m1`)
+
+A sweep reuses each synthetic map for about 100 scenarios, so a random row split puts the same map in train and test. `evaluate-m1` scores models on held-out maps instead and reports ranking metrics alongside R².
+
+```bash
+uv run evaluate-m1 --csv runs/<run-id>/merged.csv.gz --outdir data/analysis_m1
+```
+
+It needs a `map_seed` column (sweep v2 or later). Stages, selectable with `--stages`:
+
+| Stage | Output files | What it answers |
+|---|---|---|
+| `splits` | `splits_summary.csv`, `regimes_grouped.csv` | Accuracy and rank agreement under random, grouped-by-map, parameter-region and trajectory-family holdouts; error by operating regime |
+| `baselines` | `baselines_rank.csv`, `baselines_fitted.csv`, `closed_form_*.{json,csv}` | Classic suitability metrics, the closed-form approximation and the scaling law against the learned model |
+| `regressors` | `regressors_summary.csv` | Ridge, kNN, random forest, gradient boosting, XGBoost, MLP and GP on the same features and splits, with fit and inference time |
+| `ablation` | `ablation_grouped.csv`, `ablation_sigma_meas_by_noise.csv` | Drop-one and drop-group feature ablation with fold intervals |
+| `denominator` | `denominator.json`, `partial_dependence.csv` | How much of the σ0-vs-improvement-ratio relation is arithmetic |
+| `shap` | `shap_importance_final.csv`, `final_features.json` | SHAP importance for the chosen feature set on held-out maps |
+
+`--quick` runs every stage on a 6,000-row subsample in about three minutes. The full run on 49,342 rows takes roughly an hour on 24 cores; `--no-gp` skips the slowest model.
+
+When many paths are evaluated on one map, build the per-map quantities once with `geo_fixability.mapcache.prepare_map(field, dx)` and pass `.gradients` to `pcrb_trajectory` and `.gradients` / `.base` to `extract_all_features`.
