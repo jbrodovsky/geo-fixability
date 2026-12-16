@@ -37,7 +37,7 @@ import numpy as np
 from geo_fixability.features import extract_all_features
 from geo_fixability.filtering import run_pf_mc
 from geo_fixability.mapping import generate_field_spectral
-from geo_fixability.metrics import map_information_content
+from geo_fixability.mapcache import PreparedMap, prepare_map
 from geo_fixability.navigation import navigation_improvement, pcrb_trajectory
 from geo_fixability.trajectory import (
     calibrate_sigma_a,
@@ -152,6 +152,21 @@ def _get_field(map_seed: int, npix: int, beta: float, corr_len_px: float) -> np.
             _FIELD_CACHE.pop(next(iter(_FIELD_CACHE)))
         _FIELD_CACHE[key] = field
     return field
+
+
+_PREPARED_CACHE: dict[tuple, PreparedMap] = {}
+
+
+def _get_prepared(field_key: tuple, field: np.ndarray, dx: float) -> PreparedMap:
+    """Gradients and map-level statistics for a cached field, computed once."""
+    key = (*field_key, float(dx))
+    prepared = _PREPARED_CACHE.get(key)
+    if prepared is None or prepared.field is not field:
+        prepared = prepare_map(field, dx)
+        if len(_PREPARED_CACHE) >= _FIELD_CACHE_MAX:
+            _PREPARED_CACHE.pop(next(iter(_PREPARED_CACHE)))
+        _PREPARED_CACHE[key] = prepared
+    return prepared
 
 
 def _round_up_to_multiple(n: int, base: int = 64) -> int:
@@ -395,7 +410,8 @@ def _run_scenario_inner(
     # ------------------------------------------------------------------
     # Step 4 — Map metrics
     # ------------------------------------------------------------------
-    map_metrics = map_information_content(field, dx=params.dx, sigma_meas=params.sigma_meas)
+    prepared = _get_prepared((int(map_seed), int(map_npix), float(params.beta), float(corr_len_px)), field, params.dx)
+    map_metrics = prepared.metrics(params.sigma_meas)
 
     # ------------------------------------------------------------------
     # Step 5 — Trajectory generation
@@ -427,13 +443,17 @@ def _run_scenario_inner(
         Q=Q,
         F=F_ins,
         sigma_v0=params.sigma_v0,
+        gradients=prepared.gradients,
     )
     pcrb_nav = navigation_improvement(P_traj)
 
     # ------------------------------------------------------------------
     # Step 7 — Feature extraction
     # ------------------------------------------------------------------
-    features = extract_all_features(positions, times, field, params.dx, params.sigma_meas)
+    features = extract_all_features(
+        positions, times, field, params.dx, params.sigma_meas,
+        gradients=prepared.gradients, map_base=prepared.base,
+    )
 
     # ------------------------------------------------------------------
     # Step 8 — Optional particle filter

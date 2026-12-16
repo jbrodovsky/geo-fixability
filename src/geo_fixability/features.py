@@ -98,6 +98,7 @@ def trajectory_map_features(
     field: np.ndarray,
     dx: float,
     sigma_meas: float,
+    gradients: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> dict[str, float]:
     """
     Compute trajectory-map interaction features.
@@ -114,6 +115,8 @@ def trajectory_map_features(
         Pixel size [m/pixel].
     sigma_meas : float
         Measurement noise standard deviation [field units].
+    gradients : tuple of ndarray, optional
+        Precomputed ``(gx, gy)`` for this field and ``dx`` [field_units/m].
 
     Returns
     -------
@@ -134,7 +137,7 @@ def trajectory_map_features(
     ``fraction_oob`` : float
         Fraction of steps whose position falls outside the field boundary.
     """
-    gx, gy = compute_field_gradients(field, dx)
+    gx, gy = gradients if gradients is not None else compute_field_gradients(field, dx)
 
     N = len(positions)
     grad_mags = np.empty(N)
@@ -245,6 +248,8 @@ def extract_all_features(
     field: np.ndarray,
     dx: float,
     sigma_meas: float,
+    gradients: tuple[np.ndarray, np.ndarray] | None = None,
+    map_base: dict[str, float] | None = None,
 ) -> dict[str, float]:
     """
     Extract the full feature vector for one (trajectory, map) scenario.
@@ -264,6 +269,12 @@ def extract_all_features(
         Pixel size [m/pixel].
     sigma_meas : float
         Measurement noise standard deviation [field units].
+    gradients : tuple of ndarray, optional
+        Precomputed ``(gx, gy)`` for this field and ``dx`` [field_units/m].
+    map_base : dict, optional
+        Precomputed :func:`geo_fixability.metrics.map_base_metrics` output.
+        Pass both when many paths share one map (see
+        :func:`geo_fixability.mapcache.prepare_map`).
 
     Returns
     -------
@@ -272,12 +283,12 @@ def extract_all_features(
         map/trajectory features on key conflicts.  Includes ``dx_m = dx``
         as an explicit predictor.
     """
-    map_info = map_information_content(field, dx=dx, sigma_meas=sigma_meas)
+    map_info = map_information_content(field, dx=dx, sigma_meas=sigma_meas, base=map_base)
     traj_feats = trajectory_features(
         positions, times,
         correlation_length_m=map_info.get("correlation_length_m"),
     )
-    interaction = trajectory_map_features(positions, times, field, dx, sigma_meas)
+    interaction = trajectory_map_features(positions, times, field, dx, sigma_meas, gradients=gradients)
 
     result: dict[str, float] = {}
     result.update(map_info)

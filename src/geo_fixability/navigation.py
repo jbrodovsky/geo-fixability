@@ -153,6 +153,7 @@ def pcrb_trajectory(
     Q: np.ndarray,
     F: np.ndarray | None = None,
     sigma_v0: float = 0.0,
+    gradients: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> np.ndarray:
     """
     Compute the Posterior Cramér-Rao Bound along a trajectory.
@@ -215,6 +216,11 @@ def pcrb_trajectory(
     sigma_v0 : float
         Initial INS velocity-error std [m/s] for the 4-state model. Default 0.
 
+    gradients : tuple of ndarray, optional
+        ``(gx, gy)`` from :func:`compute_field_gradients` for this ``field``
+        and ``dx`` [field_units/m]. Pass it when evaluating many paths on one
+        map so the gradients are computed once; computed here if omitted.
+
     Returns
     -------
     P_trajectory : ndarray, shape (N, 2, 2)
@@ -231,7 +237,7 @@ def pcrb_trajectory(
     The Joseph form guarantees positive semi-definiteness even after
     hundreds of sequential updates, unlike the standard ``(I - KH) P`` form.
     """
-    gx, gy = compute_field_gradients(field, dx)
+    gx, gy = gradients if gradients is not None else compute_field_gradients(field, dx)
 
     N = len(positions)
     P_traj = np.empty((N, 2, 2))

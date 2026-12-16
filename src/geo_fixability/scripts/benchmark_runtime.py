@@ -25,6 +25,7 @@ import numpy as np
 from geo_fixability.features import extract_all_features
 from geo_fixability.filtering import particle_filter
 from geo_fixability.mapping import generate_field_spectral
+from geo_fixability.mapcache import prepare_map
 from geo_fixability.metrics import map_information_content
 from geo_fixability.navigation import compute_field_gradients, pcrb_trajectory
 from geo_fixability.trajectory import ins_error_model, sigma_a_for_drift
@@ -114,6 +115,16 @@ def main() -> None:
     rec("screen_pcrb_per_start", tg / len(starts), npix=npix, steps=601, n_starts=len(starts))
     tf = _best(lambda: [extract_all_features(pos0 + s, t0, field, dx, sm) for s in starts[:10]], 1)
     rec("screen_features_per_start", tf / 10, npix=npix, steps=601)
+
+    # Same screen with the per-map work done once (#58): one-off setup cost
+    # reported separately from the per-path cost.
+    rec("screen_map_setup_once", _best(lambda: prepare_map(field, dx), k), npix=npix)
+    pm = prepare_map(field, dx)
+    tg = _best(lambda: [pcrb_trajectory(pos0 + s, field, dx, sm, P0, Q4, F=F, gradients=pm.gradients) for s in starts], 1)
+    rec("screen_pcrb_per_start_cached", tg / len(starts), npix=npix, steps=601, n_starts=len(starts))
+    tf = _best(lambda: [extract_all_features(pos0 + s, t0, field, dx, sm, gradients=pm.gradients, map_base=pm.base)
+                        for s in starts], 1)
+    rec("screen_features_per_start_cached", tf / len(starts), npix=npix, steps=601, n_starts=len(starts))
 
     out = Path(args.outdir)
     out.mkdir(parents=True, exist_ok=True)

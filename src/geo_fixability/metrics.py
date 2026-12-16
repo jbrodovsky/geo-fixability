@@ -5,10 +5,93 @@ Information-content metrics for geophysical navigation maps.
 import numpy as np
 
 
+def map_base_metrics(field: np.ndarray) -> dict[str, float]:
+    """
+    Map statistics that depend only on the field, not on ``dx`` or ``sigma_meas``.
+
+    This is the expensive part of :func:`map_information_content` (two
+    whole-map FFTs). Compute it once per map and pass the result as ``base``
+    when many scenarios share a map.
+
+    Parameters
+    ----------
+    field : ndarray, shape (ny, nx)
+        Map values. Should be zero-mean and unit-variance.
+
+    Returns
+    -------
+    dict with keys ``gradient_rms`` [field_units/pixel], ``information_index``
+    [0, 1], ``correlation_length_px`` [pixels], ``ny`` and ``nx`` [pixels].
+    """
+    ny, nx = field.shape
+
+    # --- Gradient RMS (proxy for mean Fisher Information density) ---
+    # np.gradient uses 2nd-order central differences; for unit-variance
+    # white noise, gradient_rms ≈ 1.0; for flat fields, gradient_rms = 0.
+    gy, gx = np.gradient(field)
+    gradient_rms = float(np.sqrt(np.mean(gx**2 + gy**2)))
+
+    # --- Power spectral density ---
+    # psd_full keeps DC so the ACF peak at zero lag reflects total variance.
+    psd_full = np.abs(np.fft.fft2(field)) ** 2
+    psd = psd_full.copy()
+    psd[0, 0] = 0.0  # exclude DC; field should be zero-mean
+
+    # --- Information index: normalized spectral entropy ---
+    # Shannon entropy of the PSD treated as a probability distribution over
+    # spatial frequencies.  Maximized when PSD is uniform (white noise),
+    # minimized (=0) when all power is at a single frequency (flat or pure
+    # sinusoid).
+    total_power = psd.sum()
+    if total_power > 0.0:
+        p = psd / total_power
+        log_p = np.zeros_like(p)
+        nz = p > 0.0
+        log_p[nz] = np.log(p[nz])
+        h = float(-np.sum(p * log_p))
+        # Max entropy: uniform over all non-DC bins → log(N-1)
+        information_index = float(np.clip(h / np.log(psd.size - 1), 0.0, 1.0))
+    else:
+        information_index = 0.0
+
+    # --- Autocorrelation via Wiener-Khinchin theorem ---
+    acf = np.fft.fftshift(np.fft.ifft2(psd_full).real)
+
+    center = acf[ny // 2, nx // 2]
+    if center > 0.0:
+        acf /= center  # normalize to 1 at zero lag
+
+    # --- Radial average of ACF via bincount (O(N)) ---
+    cy, cx = ny // 2, nx // 2
+    max_r = min(cy, cx)
+    y_idx, x_idx = np.indices((ny, nx))
+    r_map = np.round(np.sqrt((y_idx - cy) ** 2 + (x_idx - cx) ** 2)).astype(int)
+
+    mask = r_map <= max_r
+    r_flat = r_map[mask]
+    acf_flat = acf[mask]
+    counts = np.bincount(r_flat, minlength=max_r + 1)
+    sums = np.bincount(r_flat, weights=acf_flat, minlength=max_r + 1)
+    radial_acf = np.where(counts > 0, sums / counts, 0.0)
+
+    # --- Correlation length: radius of first 1/e crossing ---
+    below = np.where(radial_acf < 1.0 / np.e)[0]
+    correlation_length_px = float(below[0]) if len(below) > 0 else float(max_r)
+
+    return {
+        "gradient_rms": gradient_rms,
+        "information_index": information_index,
+        "correlation_length_px": correlation_length_px,
+        "ny": ny,
+        "nx": nx,
+    }
+
+
 def map_information_content(
-    field: np.ndarray,
+    field: np.ndarray | None,
     dx: float = 1.0,
     sigma_meas: float = 1.0,
+    base: dict[str, float] | None = None,
 ) -> dict[str, float]:
     """
     Quantify the navigation information content of a geophysical map.
@@ -21,6 +104,9 @@ def map_information_content(
         Pixel size [m/pixel]. Default 1.0.
     sigma_meas : float
         Measurement noise standard deviation [field units]. Default 1.0.
+    base : dict, optional
+        Output of :func:`map_base_metrics` for this field. When given, the
+        whole-map FFTs are skipped and ``field`` may be ``None``.
 
     Returns
     -------
@@ -117,61 +203,12 @@ def map_information_content(
     >>> info['information_index'] > 0.9
     True
     """
-    ny, nx = field.shape
-
-    # --- Gradient RMS (proxy for mean Fisher Information density) ---
-    # np.gradient uses 2nd-order central differences; for unit-variance
-    # white noise, gradient_rms ≈ 1.0; for flat fields, gradient_rms = 0.
-    gy, gx = np.gradient(field)
-    gradient_rms = float(np.sqrt(np.mean(gx**2 + gy**2)))
-
-    # --- Power spectral density ---
-    psd = np.abs(np.fft.fft2(field)) ** 2
-    psd[0, 0] = 0.0  # exclude DC; field should be zero-mean
-
-    # --- Information index: normalized spectral entropy ---
-    # Shannon entropy of the PSD treated as a probability distribution over
-    # spatial frequencies.  Maximized when PSD is uniform (white noise),
-    # minimized (=0) when all power is at a single frequency (flat or pure
-    # sinusoid).
-    total_power = psd.sum()
-    if total_power > 0.0:
-        p = psd / total_power
-        log_p = np.zeros_like(p)
-        nz = p > 0.0
-        log_p[nz] = np.log(p[nz])
-        h = float(-np.sum(p * log_p))
-        # Max entropy: uniform over all non-DC bins → log(N-1)
-        information_index = float(np.clip(h / np.log(psd.size - 1), 0.0, 1.0))
-    else:
-        information_index = 0.0
-
-    # --- Autocorrelation via Wiener-Khinchin theorem ---
-    # Use the full PSD (including DC) so the ACF peak at zero-lag reflects
-    # total field variance, not just the AC-coupled component.
-    psd_full = np.abs(np.fft.fft2(field)) ** 2
-    acf = np.fft.fftshift(np.fft.ifft2(psd_full).real)
-
-    center = acf[ny // 2, nx // 2]
-    if center > 0.0:
-        acf /= center  # normalize to 1 at zero lag
-
-    # --- Radial average of ACF via bincount (O(N)) ---
-    cy, cx = ny // 2, nx // 2
-    max_r = min(cy, cx)
-    y_idx, x_idx = np.indices((ny, nx))
-    r_map = np.round(np.sqrt((y_idx - cy) ** 2 + (x_idx - cx) ** 2)).astype(int)
-
-    mask = r_map <= max_r
-    r_flat = r_map[mask]
-    acf_flat = acf[mask]
-    counts = np.bincount(r_flat, minlength=max_r + 1)
-    sums = np.bincount(r_flat, weights=acf_flat, minlength=max_r + 1)
-    radial_acf = np.where(counts > 0, sums / counts, 0.0)
-
-    # --- Correlation length: radius of first 1/e crossing ---
-    below = np.where(radial_acf < 1.0 / np.e)[0]
-    correlation_length_px = float(below[0]) if len(below) > 0 else float(max_r)
+    if base is None:
+        base = map_base_metrics(field)
+    ny, nx = int(base["ny"]), int(base["nx"])
+    gradient_rms = base["gradient_rms"]
+    information_index = base["information_index"]
+    correlation_length_px = base["correlation_length_px"]
 
     # --- Localization CRB from Fisher Information ---
     # For a single measurement z = h(x,y) + noise, the FIM is |∇h|² / σ².
