@@ -53,12 +53,12 @@ from geo_fixability.evaluation import (
 )
 from geo_fixability.ml import build_xgb_pipeline, compute_shap_values, plot_shap_summary
 from geo_fixability.scripts.analyze_results import (
-    ALL_FEATURES, INTERACTION_FEATURES, MAP_FEATURES, NAV_FEATURES, TARGET, TRAJ_FEATURES,
-    _load_data, _select_features, _traj_shape_features,
+    ALL_FEATURES, INTERACTION_FEATURES, MAP_FEATURES, NAV_FEATURES, SPECTRAL_FEATURES, TARGET,
+    TRAJ_FEATURES, _load_data, _select_features, _traj_shape_features,
 )
 
 GROUP = "map_seed"
-SPECTRAL = ["information_index", "spatial_diversity_index", "localization_index"]
+SPECTRAL = SPECTRAL_FEATURES
 # Features in [0, 1] or one-hot stay linear; every other input is positive and
 # spans decades, so scale-sensitive models see its log10.
 _LINEAR_PREFIXES = ("traj_is_",)
@@ -217,6 +217,29 @@ def _conditional_spearman(y: np.ndarray, score: np.ndarray, strata: np.ndarray, 
     return float(np.nanmedian(vals)) if vals else float("nan")
 
 
+def suitability_candidates(d: pd.DataFrame) -> dict[str, np.ndarray]:
+    """
+    Rank-predictor scores for the classic suitability baselines (#19).
+
+    ``d`` is a sweep frame joined to :func:`_suitability_table` with a
+    ``closed_form_cep_m`` column. Every score is oriented so that larger means
+    a worse fix (higher CEP); a positive Spearman against CEP means the metric
+    ranks in the expected direction.
+    """
+    cands: dict[str, np.ndarray] = {}
+    for name, sign in SUITABILITY_ORIENTATION.items():
+        cands[name] = -sign * d[name].to_numpy()
+    cands["std_snr (1/sigma_meas)"] = -(d["field_std"] / d["sigma_meas"]).to_numpy()
+    cands["roughness_snr"] = -(d["roughness"] / d["sigma_meas"]).to_numpy()
+    cands["slope_snr (1/b_m)"] = d["localization_bound_m"].to_numpy()
+    cands["correlation_length_m"] = d["correlation_length_m"].to_numpy()
+    cands["information_index"] = -d["information_index"].to_numpy()
+    cands["cumulative_fim_trace"] = -d["cumulative_fim_trace"].to_numpy()
+    cands["sigma_init_m (no map)"] = d["sigma_init_m"].to_numpy()
+    cands["closed_form (zero-parameter)"] = np.log10(d["closed_form_cep_m"].to_numpy())
+    return cands
+
+
 def stage_baselines(df: pd.DataFrame, features: list[str], outdir: Path, k: int, n_boot: int,
                     n_jobs: int, oof_xgb: np.ndarray | None) -> None:
     print("\n[baselines] classic suitability metrics and closed-form approximation")
@@ -237,18 +260,7 @@ def stage_baselines(df: pd.DataFrame, features: list[str], outdir: Path, k: int,
     strata_nav = sum(tercile(c) * 3 ** i for i, c in enumerate(["sigma_init_m", "speed_m_s", "duration_s", "ins_drift_rate"]))
     strata_nav_noise = strata_nav * 3 + tercile("sigma_meas")
 
-    # Each candidate is a score where larger means "worse fix" (higher CEP).
-    cands: dict[str, np.ndarray] = {}
-    for name, sign in SUITABILITY_ORIENTATION.items():
-        cands[name] = -sign * d[name].to_numpy()
-    cands["std_snr (1/sigma_meas)"] = -(d["field_std"] / d["sigma_meas"]).to_numpy()
-    cands["roughness_snr"] = -(d["roughness"] / d["sigma_meas"]).to_numpy()
-    cands["slope_snr (1/b_m)"] = d["localization_bound_m"].to_numpy()
-    cands["correlation_length_m"] = d["correlation_length_m"].to_numpy()
-    cands["information_index"] = -d["information_index"].to_numpy()
-    cands["cumulative_fim_trace"] = -d["cumulative_fim_trace"].to_numpy()
-    cands["sigma_init_m (no map)"] = d["sigma_init_m"].to_numpy()
-    cands["closed_form (zero-parameter)"] = np.log10(d["closed_form_cep_m"].to_numpy())
+    cands = suitability_candidates(d)
     if oof_xgb is not None:
         cands["xgboost_full (held-out maps)"] = oof_xgb
 

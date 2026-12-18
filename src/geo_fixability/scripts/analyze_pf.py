@@ -18,6 +18,9 @@ Writes, to ``--outdir``:
 ``calibration_models.csv``      Held-out-map skill of models for PF CEP: the bound alone, the bound
                                 recalibrated, and learned corrections.
 ``calibration_regimes.csv``     Error of the best calibration model by regime.
+``baselines_pf.csv``            Classic suitability metrics, the closed form, the PCRB and the
+                                held-out-map calibration model as rank predictors of PF CEP, for
+                                all scenarios and for fully converged ones (#19).
 ``coverage.csv``                Coverage of the [5 %, 95 %] interval for PF CEP, overall, by
                                 predicted-CEP bin and by regime, with reliability flags.
 
@@ -327,6 +330,41 @@ def calibration(df: pd.DataFrame, features: list[str], outdir: Path, k: int, n_b
     return best_oof
 
 
+def baselines(df: pd.DataFrame, outdir: Path, n_boot: int, oof_cal: np.ndarray | None,
+              suitability_cache: Path, n_jobs: int) -> None:
+    """Classic suitability metrics as rank predictors of PF CEP (#19, the M1 table with the PF target)."""
+    from geo_fixability.scripts.evaluate_m1 import _conditional_spearman, _suitability_table, suitability_candidates
+
+    suit = _suitability_table(df, suitability_cache, n_jobs)
+    d = df.merge(suit, on=GROUP, how="left", validate="many_to_one")
+    assert len(d) == len(df) and d["roughness"].notna().all()
+    d["closed_form_cep_m"] = 10 ** d["log_closed_form"]
+    cands = suitability_candidates(d)
+    cands["PCRB CEP_final"] = d["log_pcrb"].to_numpy()
+    if oof_cal is not None:
+        cands["calibration model (held-out maps)"] = oof_cal
+
+    def tercile(c: str) -> np.ndarray:
+        return np.digitize(d[c], np.quantile(d[c], [1 / 3, 2 / 3]))
+
+    strata = sum(tercile(c) * 3 ** i for i, c in enumerate(["sigma_init_m", "speed_m_s", "duration_s", "ins_drift_rate"]))
+    y_all, g_all = np.log10(d[PF_MSE].to_numpy()), d[GROUP].to_numpy()
+    subsets = {"all": np.ones(len(d), bool), "fully converged": d["pf_convergence_rate"].to_numpy() >= 1.0}
+    rows = []
+    for sname, m in subsets.items():
+        y, g = y_all[m], g_all[m]
+        for name, score in cands.items():
+            s = score[m]
+            lo, hi = bootstrap_ci(lambda ix, s=s: spearmanr(y[ix], s[ix]).statistic, len(y), groups=g,
+                                  n_boot=n_boot) if n_boot else (np.nan, np.nan)
+            rows.append({"subset": sname, "n": int(m.sum()), "predictor": name,
+                         "spearman": float(spearmanr(y, s).statistic), "spearman_lo": lo, "spearman_hi": hi,
+                         "spearman_within_mission": _conditional_spearman(y, s, strata[m])})
+    res = pd.DataFrame(rows).sort_values(["subset", "spearman"], ascending=[True, False])
+    _save(res, outdir / "baselines_pf.csv")
+    print(res.round(3).to_string(index=False))
+
+
 def coverage(df: pd.DataFrame, features: list[str], outdir: Path, k: int) -> None:
     groups = df[GROUP].to_numpy()
     y = np.log10(df[PF_MSE].to_numpy())
@@ -365,6 +403,9 @@ def main() -> None:
     ap.add_argument("--bound-from", default=None,
                     help="Merged PCRB sweep of the same design: take the bound (and every other non-PF column) "
                          "from it instead of the campaign file. Use after the bound changes without rerunning the PF.")
+    ap.add_argument("--suitability-cache", default="data/analysis_m1/suitability_per_map.csv",
+                    help="Per-map classic suitability metrics (written by evaluate-m1; computed if missing).")
+    ap.add_argument("--n-jobs", type=int, default=8)
     args = ap.parse_args()
 
     outdir = Path(args.outdir)
@@ -380,7 +421,7 @@ def main() -> None:
     df = df[df[PF_MSE].notna() & (df[PF_MSE] > 0)].reset_index(drop=True)
     if df.empty:
         raise SystemExit("No rows with PF results; was the campaign run with --run-pf?")
-    features = _select_features(df, "full")
+    features = _select_features(df, "final")
     df["log_pcrb"] = np.log10(df[TARGET])
     df["log_closed_form"] = np.log10(closed_form_cep(
         df["sigma_init_m"], df["localization_bound_m"], df["duration_s"], df["sigma_a"], df["dt"])["cep"])
@@ -397,7 +438,9 @@ def main() -> None:
     print("\n[convergence]")
     convergence(df, features, outdir, args.folds)
     print("\n[calibration models, pooled out-of-fold on held-out maps]")
-    calibration(df, features, outdir, args.folds, args.n_boot)
+    oof_cal = calibration(df, features, outdir, args.folds, args.n_boot)
+    print("\n[suitability baselines against PF CEP]")
+    baselines(df, outdir, args.n_boot, oof_cal, Path(args.suitability_cache), args.n_jobs)
     print("\n[interval coverage]")
     coverage(df, features, outdir, args.folds)
     print(f"\nDone. Outputs in {outdir}")

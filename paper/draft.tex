@@ -613,8 +613,9 @@ Fig.~\ref{fig:sensor_tradeoff} illustrates the trade-off between INS drift rate 
 The trained model enables a practical pre-mission screening workflow:
 
 \begin{enumerate}
-    \item \emph{Extract map features}: compute $g_\text{rms}$, $\lambda_m$, and $b_m$ from the candidate map region (the spectral indices $\mathcal{I}$, $\mathcal{D}$, $\mathcal{L}$ are redundant with these, per the ablation in Sec.~\ref{sec:ablation}, and need not be computed operationally). Feature computation takes $\mathcal{O}(n^2 \log n)$ operations for an $n\times n$ map tile.
-    \item \emph{Define scenario parameters}: specify $v$, $d = vT$, and $\sigma_0$ from the mission plan.
+    \item \emph{Extract map features}: compute the gradient RMS $g_\text{rms}$, the measured correlation length $\lambda_m$ and the single-measurement bound $b_m$ from the candidate map region. The spectral indices $\mathcal{I}$, $\mathcal{D}$, $\mathcal{L}$ are not model inputs: the held-out-map ablation (Sec.~\ref{sec:ablation}) shows they are redundant with $b_m$ and $g_\text{rms}$. Feature computation takes $\mathcal{O}(n^2 \log n)$ operations for an $n\times n$ map tile.
+    \item \emph{Define scenario parameters}: specify $v$, $T$, $d = vT$, $\sigma_0$, the INS drift rate and the trajectory family from the mission plan, and the map resolution $\Delta x$.
+    \item \emph{Compute path features}: fly the planned trajectory over the map tile and accumulate the gradient RMS and mean cross-track gradient along the path, the cumulative Fisher-information trace, and the path length per correlation length $d/\lambda_m$.
     \item \emph{Predict fixability}: evaluate $f(\bm{\phi}) = \hat{\text{CEP}}_\text{final}$ using the trained model, at negligible computational cost relative to a PCRB recursion or Monte Carlo simulation.
     \item \emph{Apply threshold}: if $\hat{\text{CEP}}_\text{final} \leq \text{CEP}_\text{req}$, the region is classified as fixable; otherwise, consider an alternative trajectory or accept reduced navigation accuracy.
 \end{enumerate}

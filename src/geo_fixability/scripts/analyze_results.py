@@ -89,6 +89,12 @@ NAV_FEATURES = [
 
 ALL_FEATURES = MAP_FEATURES + TRAJ_FEATURES
 
+# Spectral indices I, D, L. The held-out-map ablation (#53) shows they are
+# redundant with b_m and g_rms: dropped together they cost Delta R^2 = 0.002,
+# recovered by sigma_meas, i.e. noise information carried by L, not spectral
+# content. The "final" feature set leaves them out.
+SPECTRAL_FEATURES = ["information_index", "spatial_diversity_index", "localization_index"]
+
 # Extended feature set including trajectory-map interaction features.
 # Used by the XGBoost model when the interaction columns are present in the CSV.
 ALL_FEATURES_EXTENDED = MAP_FEATURES + TRAJ_FEATURES + INTERACTION_FEATURES
@@ -152,11 +158,13 @@ def _select_features(df: pd.DataFrame, mode: str = "auto") -> list[str]:
     ----------
     df : pd.DataFrame
         Output of ``_load_data``.
-    mode : {"auto", "full"}
+    mode : {"final", "full", "auto"}
+        ``full``: base features plus whichever interaction and navigation
+        (INS drift rate, duration) features are present, plus one-hot
+        trajectory family. ``final`` (default for new models): ``full``
+        without the spectral indices (``SPECTRAL_FEATURES``, see #53).
         ``auto`` (legacy): the 9 base features, or the extended set when every
-        interaction feature is present. ``full``: base features plus whichever
-        interaction and navigation (INS drift rate, duration) features are
-        present, plus one-hot trajectory family.
+        interaction feature is present.
 
     Returns
     -------
@@ -166,10 +174,12 @@ def _select_features(df: pd.DataFrame, mode: str = "auto") -> list[str]:
     def has(c: str) -> bool:
         return c in df.columns and bool(df[c].notna().any())
 
-    if mode == "full":
+    if mode in ("full", "final"):
         features = ALL_FEATURES + [c for c in INTERACTION_FEATURES if has(c)]
         features += [c for c in NAV_FEATURES if has(c)]
         features += _traj_shape_features(df)
+        if mode == "final":
+            features = [f for f in features if f not in SPECTRAL_FEATURES]
     elif mode == "auto":
         use_extended = all(has(c) for c in INTERACTION_FEATURES)
         features = ALL_FEATURES_EXTENDED if use_extended else ALL_FEATURES
@@ -207,7 +217,7 @@ def cmd_analyze(args: argparse.Namespace) -> None:
     df = _load_data(args.csv)
     print(f"  {len(df)} rows after filtering to status=ok")
 
-    feature_mode = getattr(args, "features", "auto")
+    feature_mode = getattr(args, "features", "final")
     features = _select_features(df, feature_mode)
     print(f"  Feature set '{feature_mode}' ({len(features)} features): {', '.join(features)}")
 
@@ -365,7 +375,7 @@ def cmd_ablation(args: argparse.Namespace) -> None:
     y = np.log10(df[TARGET].values)
 
     groups = dict(_ABLATION_GROUPS)
-    if getattr(args, "features", "auto") == "full":
+    if getattr(args, "features", "final") in ("full", "final"):
         interaction = [c for c in INTERACTION_FEATURES if c in df.columns and df[c].notna().any()]
         shape = _traj_shape_features(df)
         if interaction:
@@ -376,6 +386,7 @@ def cmd_ablation(args: argparse.Namespace) -> None:
         if nav:
             groups["all_9_plus_nav"] = ALL_FEATURES + nav
         groups["full"] = _select_features(df, "full")
+        groups["final"] = _select_features(df, "final")
 
     results: list[dict] = []
     for group_name, feats in groups.items():
@@ -438,7 +449,7 @@ def cmd_crossval(args: argparse.Namespace) -> None:
     df = _load_data(args.csv)
     print(f"  {len(df)} rows")
 
-    features = _select_features(df, getattr(args, "features", "auto"))
+    features = _select_features(df, getattr(args, "features", "final"))
     print(f"  {len(features)} features: {', '.join(features)}")
 
     X = df[features].values
@@ -540,7 +551,7 @@ def cmd_quantile(args: argparse.Namespace) -> None:
     df = _load_data(args.csv)
     print(f"  {len(df)} rows")
 
-    features = _select_features(df, getattr(args, "features", "auto"))
+    features = _select_features(df, getattr(args, "features", "final"))
     print(f"  {len(features)} features: {', '.join(features)}")
 
     X = df[features].values
@@ -651,7 +662,7 @@ def cmd_scaling_law(args: argparse.Namespace) -> None:
     if missing:
         raise ValueError(f"Missing columns for scaling law: {missing}")
 
-    X_full = df[_select_features(df, getattr(args, "features", "auto"))].values
+    X_full = df[_select_features(df, getattr(args, "features", "final"))].values
     y = np.log10(df[TARGET].values)
     X_train, X_test, y_train, y_test = train_test_split(
         X_full, y, test_size=0.2, random_state=42
@@ -1376,10 +1387,12 @@ def main() -> None:
         help="Path to experiment results CSV.",
     )
     p_analyze.add_argument(
-        "--features", choices=["auto", "full"], default="auto",
-        help="Model inputs. 'auto': 9 base features (extended set only if all "
-             "interaction columns exist). 'full': base + available interaction "
-             "features + INS drift rate and duration + one-hot trajectory_type.",
+        "--features", choices=["final", "full", "auto"], default="final",
+        help="Model inputs. 'final' (default): 'full' without the redundant "
+             "spectral indices I, D, L (#53). 'full': base + available interaction "
+             "features + INS drift rate and duration + one-hot trajectory_type. "
+             "'auto': legacy 9 base features (extended set only if all "
+             "interaction columns exist).",
     )
     p_analyze.add_argument(
         "--outdir", default="data/analysis",
@@ -1640,10 +1653,12 @@ def main() -> None:
         help="Path to experiment results CSV.",
     )
     p_ablation.add_argument(
-        "--features", choices=["auto", "full"], default="auto",
-        help="Model inputs. 'auto': 9 base features (extended set only if all "
-             "interaction columns exist). 'full': base + available interaction "
-             "features + INS drift rate and duration + one-hot trajectory_type.",
+        "--features", choices=["final", "full", "auto"], default="final",
+        help="Model inputs. 'final' (default): 'full' without the redundant "
+             "spectral indices I, D, L (#53). 'full': base + available interaction "
+             "features + INS drift rate and duration + one-hot trajectory_type. "
+             "'auto': legacy 9 base features (extended set only if all "
+             "interaction columns exist).",
     )
     p_ablation.add_argument(
         "--outdir", default="data/theoretical/analysis",
@@ -1661,10 +1676,12 @@ def main() -> None:
         help="Path to experiment results CSV.",
     )
     p_crossval.add_argument(
-        "--features", choices=["auto", "full"], default="auto",
-        help="Model inputs. 'auto': 9 base features (extended set only if all "
-             "interaction columns exist). 'full': base + available interaction "
-             "features + INS drift rate and duration + one-hot trajectory_type.",
+        "--features", choices=["final", "full", "auto"], default="final",
+        help="Model inputs. 'final' (default): 'full' without the redundant "
+             "spectral indices I, D, L (#53). 'full': base + available interaction "
+             "features + INS drift rate and duration + one-hot trajectory_type. "
+             "'auto': legacy 9 base features (extended set only if all "
+             "interaction columns exist).",
     )
     p_crossval.add_argument(
         "--outdir", default="data/theoretical/analysis",
@@ -1682,10 +1699,12 @@ def main() -> None:
         help="Path to experiment results CSV.",
     )
     p_quantile.add_argument(
-        "--features", choices=["auto", "full"], default="auto",
-        help="Model inputs. 'auto': 9 base features (extended set only if all "
-             "interaction columns exist). 'full': base + available interaction "
-             "features + INS drift rate and duration + one-hot trajectory_type.",
+        "--features", choices=["final", "full", "auto"], default="final",
+        help="Model inputs. 'final' (default): 'full' without the redundant "
+             "spectral indices I, D, L (#53). 'full': base + available interaction "
+             "features + INS drift rate and duration + one-hot trajectory_type. "
+             "'auto': legacy 9 base features (extended set only if all "
+             "interaction columns exist).",
     )
     p_quantile.add_argument(
         "--outdir", default="data/theoretical/analysis",
@@ -1703,10 +1722,12 @@ def main() -> None:
         help="Path to experiment results CSV.",
     )
     p_sl.add_argument(
-        "--features", choices=["auto", "full"], default="auto",
-        help="Model inputs. 'auto': 9 base features (extended set only if all "
-             "interaction columns exist). 'full': base + available interaction "
-             "features + INS drift rate and duration + one-hot trajectory_type.",
+        "--features", choices=["final", "full", "auto"], default="final",
+        help="Model inputs. 'final' (default): 'full' without the redundant "
+             "spectral indices I, D, L (#53). 'full': base + available interaction "
+             "features + INS drift rate and duration + one-hot trajectory_type. "
+             "'auto': legacy 9 base features (extended set only if all "
+             "interaction columns exist).",
     )
     p_sl.add_argument(
         "--outdir", default="data/theoretical/analysis",
