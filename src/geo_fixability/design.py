@@ -21,6 +21,12 @@ Design rules
   fit inside the cell map with a margin, or if the cell map would need more
   than ``max_map_npix`` pixels, or if ``lambda_c / dx`` is under 2 pixels or
   over ``npix / 10`` (not resolvable).
+* **Trajectory family.** With ``trajectory_families`` set, the family is a
+  random permutation of an equal allocation, drawn from its own generator, so
+  it is balanced and independent of every other input (#62).
+  ``family_draw: legacy_sobol`` restores the earlier draw, which confounded
+  family with the first continuous key, and exists only to regenerate runs
+  made before the fix.
 * **Seeds.** ``map_seed`` depends only on (cell, realization); ``noise_seed``
   is unique per scenario. Both are recorded in every output row.
 
@@ -138,7 +144,19 @@ def sobol_design(design: dict, fixed: dict | None = None) -> tuple[list[Scenario
     if vehicle_3dof:
         from geo_fixability.vehicle import span_m
 
-        fam_idx = np.minimum((qmc.Sobol(d=2, scramble=True, seed=seed + 1).random(n) * [len(families), 1])[:, 0].astype(int), len(families) - 1)
+        family_draw = str(design.get("family_draw", "permutation"))
+        if family_draw == "permutation":
+            # Balanced and independent of every Sobol dimension (#62): a random
+            # permutation of an equal allocation, from its own generator.
+            fam_idx = np.random.default_rng([seed, 1]).permutation(np.arange(n) % len(families))
+        elif family_draw == "legacy_sobol":
+            # Pre-#62 behaviour, kept only to regenerate old runs. Dimension 0 of
+            # a second scrambled Sobol sequence is strongly dependent on dimension
+            # 0 of the main one, so family is confounded with the first
+            # continuous key (sigma_init in sweep v2).
+            fam_idx = np.minimum((qmc.Sobol(d=2, scramble=True, seed=seed + 1).random(n) * [len(families), 1])[:, 0].astype(int), len(families) - 1)
+        else:
+            raise ValueError(f"unknown family_draw {family_draw!r}")
         fam = np.asarray(families, dtype=object)[fam_idx]
         omega = float(design.get("turn_rate_max_deg_s", fixed.get("turn_rate_max_deg_s", 10.0)))
         span = np.array([span_m(f, v * T, v, omega) for f, v, T in zip(fam, vals["speed"], vals["duration"])])

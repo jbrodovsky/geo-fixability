@@ -93,3 +93,25 @@ def test_particle_count_switches_on_sigma0_over_correlation_length():
     lam = small["correlation_length_m"]
     assert 5.0 / lam < 0.3 < 200.0 / lam
     assert small["pf_n_particles"] == 100 and large["pf_n_particles"] == 250
+
+
+def _family_eta2(scenarios, key):
+    """Share of the variance of log ``key`` explained by trajectory family."""
+    x = np.log(np.array([getattr(p, key) for p in scenarios]))
+    fam = np.array([p.trajectory_type for p in scenarios])
+    within = sum(((x[fam == f] - x[fam == f].mean()) ** 2).sum() for f in np.unique(fam))
+    return 1.0 - within / ((x - x.mean()) ** 2).sum()
+
+
+def test_trajectory_family_independent_of_continuous_inputs():
+    """#62: family must not be confounded with any sampled input."""
+    design = dict(DESIGN, n=4096, trajectory_families=["star", "lawnmower", "transect", "dubins"])
+    scenarios, rep = sobol_design(design, {"error_model": "ins4"})
+    for key in ("sigma_init", "ins_drift_rate", "sigma_meas"):   # not coupled to family by feasibility
+        assert _family_eta2(scenarios, key) < 0.01, key
+    counts = list(rep["trajectory_families"].values())
+    assert min(counts) > 0.5 * max(counts)
+    legacy, _ = sobol_design(dict(design, family_draw="legacy_sobol"), {"error_model": "ins4"})
+    assert _family_eta2(legacy, "sigma_init") > 0.5               # the old draw is the confounded one
+    with pytest.raises(ValueError):
+        sobol_design(dict(design, family_draw="nope"), {"error_model": "ins4"})
