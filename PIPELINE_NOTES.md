@@ -214,3 +214,56 @@ It needs a `map_seed` column (sweep v2 or later). Stages, selectable with `--sta
 `--quick` runs every stage on a 6,000-row subsample in about three minutes. The full run on 49,342 rows takes roughly an hour on 24 cores; `--no-gp` skips the slowest model.
 
 When many paths are evaluated on one map, build the per-map quantities once with `geo_fixability.mapcache.prepare_map(field, dx)` and pass `.gradients` to `pcrb_trajectory` and `.gradients` / `.base` to `extract_all_features`.
+
+## Regenerating a single row
+
+Every row of a sweep or PF campaign is determined by the config stored in the run's `manifest.json`, the code version in the row's `git_sha`, and the row's `noise_seed`.
+
+```python
+import json
+import pandas as pd
+import yaml
+from geo_fixability.pipeline import load_sweep_config, run_scenario
+from geo_fixability.trajectory import sigma_a_for_drift
+
+run = "runs/<run-id>"
+row = pd.read_csv(f"{run}/merged.csv.gz").iloc[0]
+config = yaml.safe_load(json.load(open(f"{run}/manifest.json"))["config"])
+scenarios, _ = load_sweep_config(config)
+scenario = next(p for p in scenarios if p.noise_seed == row.noise_seed)
+# The runner sets the INS noise density in closed form; pass the same value.
+sigma_a, Q = sigma_a_for_drift(scenario.ins_drift_rate, eval_time=3600.0, dt=scenario.dt)
+again = run_scenario(scenario, sigma_a=sigma_a, Q=Q)   # check out row.git_sha first for an exact match
+assert abs(again["final_cep_m"] - row.final_cep_m) < 1e-9 * row.final_cep_m
+```
+
+Calling `run_scenario(scenario)` without `sigma_a` falls back to a Monte Carlo calibration of the INS noise and gives a final CEP about 1 % different from the stored row.
+
+Seeds recorded per row:
+
+| Column | Seeds |
+|---|---|
+| `map_seed` | The map. Shared by every scenario on that map; depends only on (β, correlation length, dx, realization). |
+| `noise_seed` | The scenario's Sobol index; also the join key between a PF campaign and the PCRB sweep it was drawn from. |
+| `pf_seed` | Root of the PF Monte Carlo trials. Trial *i* uses the *i*-th child of `numpy.random.SeedSequence(pf_seed)`. |
+
+## PF ground-truth campaign
+
+```bash
+uv run pf-tuning --config configs/pf_campaign_v2.yaml --outdir data/pf_tuning      # particle count and roughening study
+uv run run-shard --config configs/pf_campaign_v2.yaml --outdir runs/<run-id>       # resumable; rerun to continue
+uv run merge-shards --outdir runs/<run-id>
+uv run analyze-pf --csv runs/<run-id>/merged.csv.gz --outdir data/analysis_pf
+```
+
+`configs/pf_campaign_v2.yaml` selects a subset of the sweep v2 design (`design.subset`), so each PF scenario is identical to a PCRB row. The particle count is chosen per scenario: `n_particles` when σ0 divided by the measured correlation length is at most `pf_large_threshold`, otherwise `n_particles_large`. The count used is recorded in `pf_n_particles`, and the per-trial final radial errors in `pf_radial_error_final_m`.
+
+## Bound Jacobian (2026-12-18)
+
+`pcrb_trajectory` evaluates the measurement Jacobian as the exact gradient of the bilinearly interpolated map (`gradient_method="interpolant"`, `ScenarioParams.pcrb_gradient`), which is the surface the particle filter measures. Runs before commit `f6bb5a0` inclusive used interpolated central differences (`pcrb_gradient: central` under `fixed:` reproduces them); that bound is too large on rough or coarsely sampled maps and the PF beat it in 9 % of converged scenarios (#27). Map features (`gradient_rms`, `localization_bound_m`, `cumulative_fim_trace`) still use central differences.
+
+PF trials do not depend on the bound. After a change to the bound, regenerate the PCRB sweep and pass it to the analysis instead of rerunning the campaign:
+
+```bash
+uv run analyze-pf --csv runs/<pf-id>/merged.csv.gz --bound-from runs/<sweep-id>/merged.csv.gz
+```

@@ -119,7 +119,7 @@ def particle_filter(
     P_init: np.ndarray,
     Q: np.ndarray,
     n_particles: int = 1000,
-    seed: int | None = None,
+    seed: int | np.random.SeedSequence | None = None,
     resample_threshold: float = 0.5,
     roughening: float = 0.0,
     F: np.ndarray | None = None,
@@ -186,6 +186,10 @@ def particle_filter(
         Positional uncertainty sqrt(trace(P_k)) at each step [m].
     ``n_eff`` : ndarray, shape (N,)
         Effective particle count 1/sum(w²) at each step.
+    ``n_weight_resets`` : int
+        Steps at which every particle had zero weight (all outside the map or
+        numerically impossible) and the weights were reset to uniform. Any
+        non-zero value means the filter lost track during the run.
 
     Notes
     -----
@@ -238,6 +242,7 @@ def particle_filter(
     mean_traj[0] = x0_hat
     pos_unc[0] = np.sqrt(float(np.trace(P_init)))
     n_eff_arr[0] = float(m)
+    n_resets = 0
 
     # --- Main filter loop ---
     for k in range(1, n_steps):
@@ -279,6 +284,7 @@ def particle_filter(
             )
             log_w[:] = -np.log(float(m))
             finite = np.ones(m, dtype=bool)
+            n_resets += 1
 
         log_w[finite] -= log_w[finite].max()
         log_w[~finite] = -np.inf
@@ -320,6 +326,7 @@ def particle_filter(
         "error_trajectory": mean_traj - positions_true,
         "pos_uncertainty": pos_unc,
         "n_eff": n_eff_arr,
+        "n_weight_resets": n_resets,
     }
 
 
@@ -343,8 +350,11 @@ def run_pf_mc(
     """
     Run the Bootstrap Particle Filter multiple times and aggregate statistics.
 
-    Each run uses seed ``base_seed + i`` so results are reproducible but
-    statistically independent across runs.
+    Run ``i`` draws from the ``i``-th child stream of
+    ``numpy.random.SeedSequence(base_seed)``, so runs are reproducible and
+    statistically independent of each other and of any other ``base_seed``.
+    (Seeding run ``i`` with ``base_seed + i`` would make scenarios whose base
+    seeds differ by one share all but one of their noise streams.)
 
     Parameters
     ----------
@@ -360,7 +370,7 @@ def run_pf_mc(
     n_particles : int
         Particles per run. Default 1000.
     base_seed : int
-        Seeds run from base_seed to base_seed + n_mc - 1. Default 0.
+        Root seed; run ``i`` uses its ``i``-th spawned child. Default 0.
     resample_threshold : float
     roughening : float
         See :func:`particle_filter`.
@@ -386,6 +396,8 @@ def run_pf_mc(
         Mean normalized estimation error squared at the final step, divided by
         the state dimension (2). ~1 for a consistent filter; >>1 means the
         reported spread is overconfident.
+    ``reported_sigma_final_m`` : float
+        Mean over runs of the filter's own final ``sqrt(trace(P))`` [m].
     ``convergence_rate`` : float
         Fraction of runs with final radial error below
         ``convergence_radius_m`` (NaN if no radius given).
@@ -400,15 +412,19 @@ def run_pf_mc(
         Mean effective particle count over all steps and runs.
     ``n_eff_min`` : float
         Minimum effective particle count (worst-case degeneracy indicator).
+    ``weight_reset_run_fraction`` : float
+        Fraction of runs in which the weights collapsed and were reset at
+        least once (see :func:`particle_filter`).
     ``n_mc`` : int
     ``n_particles`` : int
     """
+    streams = np.random.SeedSequence(int(base_seed)).spawn(n_mc)
     runs = [
         particle_filter(
             positions_true, times, field, dx,
             sigma_meas, P_init, Q,
             n_particles=n_particles,
-            seed=base_seed + i,
+            seed=streams[i],
             resample_threshold=resample_threshold,
             roughening=roughening,
             F=F,
@@ -446,12 +462,14 @@ def run_pf_mc(
         "rmse_final_m":          float(np.sqrt(np.mean(radial_final ** 2))),
         "cep_empirical_final_m": float(np.median(radial_final)),
         "nees_final_mean":       nees_mean,
+        "reported_sigma_final_m": float(np.mean([np.sqrt(max(np.trace(r["P_trajectory"][-1]), 0.0)) for r in runs])),
         "convergence_rate":      conv_rate,
         "pos_uncertainty_mean": all_pos_unc.mean(axis=0),
         "pos_uncertainty_std":  all_pos_unc.std(axis=0),
         "P_trajectory_mean":    all_P_traj.mean(axis=0),
         "n_eff_mean":           float(all_n_eff.mean()),
         "n_eff_min":            float(all_n_eff.min()),
+        "weight_reset_run_fraction": float(np.mean([r["n_weight_resets"] > 0 for r in runs])),
         "n_mc":                 n_mc,
         "n_particles":          n_particles,
     }

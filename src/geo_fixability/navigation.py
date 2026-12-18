@@ -139,6 +139,51 @@ def interpolate_field(
     return _interp(field), _interp(gx), _interp(gy)
 
 
+def interpolant_gradient(field: np.ndarray, px: float, py: float, dx: float) -> tuple[float, float]:
+    """
+    Exact gradient of the bilinearly interpolated field at a position.
+
+    This is the slope of the surface a filter actually measures when it reads
+    the map by bilinear interpolation (:func:`interpolate_field`,
+    ``filtering._interp_batch``). Inside a cell it is built from one-pixel
+    differences, so on rough or coarsely sampled maps it is larger than the
+    interpolated central-difference gradient of
+    :func:`compute_field_gradients`, which spans two pixels.
+
+    Parameters
+    ----------
+    field : ndarray, shape (ny, nx)
+        Scalar field [field_units].
+    px, py : float
+        Position [m], origin at field centre, east- and north-positive.
+    dx : float
+        Pixel size [m/pixel].
+
+    Returns
+    -------
+    h_gx, h_gy : float
+        East and north gradient [field_units/m].
+
+    Raises
+    ------
+    ValueError
+        If (px, py) lies outside the field extent.
+    """
+    ny, nx = field.shape
+    col_f = nx / 2.0 + px / dx
+    row_f = ny / 2.0 - py / dx
+    if not (0.0 <= col_f <= nx - 1 and 0.0 <= row_f <= ny - 1):
+        raise ValueError(f"Position ({px:.1f}, {py:.1f}) m is outside the field extent.")
+    r0 = min(int(row_f), ny - 2)
+    c0 = min(int(col_f), nx - 2)
+    dr = row_f - r0
+    dc = col_f - c0
+    f00, f01, f10, f11 = field[r0, c0], field[r0, c0 + 1], field[r0 + 1, c0], field[r0 + 1, c0 + 1]
+    d_col = (1.0 - dr) * (f01 - f00) + dr * (f11 - f10)
+    d_row = (1.0 - dc) * (f10 - f00) + dc * (f11 - f01)
+    return float(d_col / dx), float(-d_row / dx)
+
+
 # ---------------------------------------------------------------------------
 # PCRB recursion
 # ---------------------------------------------------------------------------
@@ -154,6 +199,7 @@ def pcrb_trajectory(
     F: np.ndarray | None = None,
     sigma_v0: float = 0.0,
     gradients: tuple[np.ndarray, np.ndarray] | None = None,
+    gradient_method: str = "interpolant",
 ) -> np.ndarray:
     """
     Compute the Posterior Cramér-Rao Bound along a trajectory.
@@ -218,8 +264,16 @@ def pcrb_trajectory(
 
     gradients : tuple of ndarray, optional
         ``(gx, gy)`` from :func:`compute_field_gradients` for this ``field``
-        and ``dx`` [field_units/m]. Pass it when evaluating many paths on one
-        map so the gradients are computed once; computed here if omitted.
+        and ``dx`` [field_units/m]. Only read when ``gradient_method`` is
+        ``"central"``; computed here if needed and omitted.
+    gradient_method : {"interpolant", "central"}
+        How the measurement Jacobian is evaluated. ``"interpolant"`` (default)
+        uses the exact gradient of the bilinearly interpolated map
+        (:func:`interpolant_gradient`), the surface a filter reading the map
+        by bilinear interpolation measures. ``"central"`` interpolates
+        central-difference gradients; it understates the information on rough
+        or coarsely sampled maps (bound too large by more than 36 % in 5 % of
+        sweep v2 scenarios) and is kept only to regenerate earlier runs.
 
     Returns
     -------
@@ -237,7 +291,10 @@ def pcrb_trajectory(
     The Joseph form guarantees positive semi-definiteness even after
     hundreds of sequential updates, unlike the standard ``(I - KH) P`` form.
     """
-    gx, gy = gradients if gradients is not None else compute_field_gradients(field, dx)
+    if gradient_method == "central":
+        gx, gy = gradients if gradients is not None else compute_field_gradients(field, dx)
+    elif gradient_method != "interpolant":
+        raise ValueError(f"unknown gradient_method {gradient_method!r}")
 
     N = len(positions)
     P_traj = np.empty((N, 2, 2))
@@ -265,7 +322,10 @@ def pcrb_trajectory(
         # --- Measurement Jacobian at true position ---
         px, py = positions[k]
         try:
-            _, h_gx, h_gy = interpolate_field(field, gx, gy, px, py, dx)
+            if gradient_method == "central":
+                _, h_gx, h_gy = interpolate_field(field, gx, gy, px, py, dx)
+            else:
+                h_gx, h_gy = interpolant_gradient(field, px, py, dx)
         except ValueError:
             # Out-of-bounds: skip update (conservative)
             P = P_pred

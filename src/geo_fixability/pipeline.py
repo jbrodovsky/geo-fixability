@@ -110,12 +110,20 @@ class ScenarioParams:
     n_particles: int = 500
     n_pf_mc: int = 5
     pf_roughening: float = 0.0       # post-resampling jitter (fraction of particle std)
+    # Regime-dependent particle count (#25): when sigma_init / measured map
+    # correlation length exceeds pf_large_threshold, use n_particles_large.
+    n_particles_large: int | None = None
+    pf_large_threshold: float = 0.3
     error_model: str = "ins4"        # "ins4" (4-state INS error, #43) | "fixed_q" (legacy)
     sigma_v0: float = 0.0            # initial INS velocity-error std [m/s] (ins4 only)
+    # Measurement Jacobian of the bound: "interpolant" (exact gradient of the
+    # bilinearly interpolated map, matches the PF) | "central" (pre-2026-12-18 runs).
+    pcrb_gradient: str = "interpolant"
 
     # Reproducibility / design (#14). None -> legacy behaviour (everything from ``seed``).
     map_seed: int | None = None        # seeds the map realisation; shared by scenarios on one map
-    noise_seed: int | None = None      # seeds measurement / INS / PF randomness
+    noise_seed: int | None = None      # seeds measurement / INS randomness
+    pf_seed: int | None = None         # root seed of the PF Monte Carlo trials (None -> noise_seed)
     map_npix_fixed: int | None = None  # fixed square map size [px]; same map across scenarios
     realization: int = 0               # map realisation index within a (beta, lambda_c, dx) cell
     star_from_duration: bool = False   # star arm D = speed*duration/16 instead of 0.4*extent
@@ -444,6 +452,7 @@ def _run_scenario_inner(
         F=F_ins,
         sigma_v0=params.sigma_v0,
         gradients=prepared.gradients,
+        gradient_method=params.pcrb_gradient,
     )
     pcrb_nav = navigation_improvement(P_traj)
 
@@ -461,9 +470,21 @@ def _run_scenario_inner(
     pf_final_cep = _NaN
     pf_improvement_ratio = _NaN
     pf_n_eff_mean = _NaN
-    pf_extra = {k: _NaN for k in ['pf_rmse_final_m', 'pf_cep_empirical_final_m', 'pf_nees_final', 'pf_convergence_rate']}
+    pf_extra = {k: _NaN for k in [
+        'pf_rmse_final_m', 'pf_cep_empirical_final_m', 'pf_nees_final', 'pf_convergence_rate',
+        'pf_radial_p90_m', 'pf_reported_sigma_final_m', 'pf_convergence_radius_m', 'pf_n_eff_min',
+        'pf_weight_reset_fraction',
+    ]}
+    pf_extra |= {'pf_seed': '', 'pf_n_mc': '', 'pf_n_particles': '', 'pf_roughening': '', 'pf_radial_error_final_m': ''}
+    pf_seed = noise_seed if params.pf_seed is None else params.pf_seed
 
     if params.run_pf:
+        # Converged: final radial error within 3 PCRB sigma (or one pixel).
+        conv_radius = max(3.0 * float(np.sqrt(np.trace(P_traj[-1]))), params.dx)
+        n_particles = int(params.n_particles)
+        if (params.n_particles_large is not None
+                and params.sigma_init / float(map_metrics["correlation_length_m"]) > params.pf_large_threshold):
+            n_particles = int(params.n_particles_large)
         pf_mc = run_pf_mc(
             positions_true=positions,
             times=times,
@@ -473,12 +494,12 @@ def _run_scenario_inner(
             P_init=P_init,
             Q=Q,
             n_mc=params.n_pf_mc,
-            n_particles=params.n_particles,
-            base_seed=noise_seed,
+            n_particles=n_particles,
+            base_seed=pf_seed,
             roughening=params.pf_roughening,
             F=F_ins,
             sigma_v0=params.sigma_v0,
-            convergence_radius_m=max(3.0 * float(np.sqrt(np.trace(P_traj[-1]))), params.dx),
+            convergence_radius_m=conv_radius,
         )
         # Accuracy from MC error vs. truth (bounded by the PCRB), not the
         # filter's reported particle spread.
@@ -491,6 +512,18 @@ def _run_scenario_inner(
             "pf_cep_empirical_final_m": float(pf_mc["cep_empirical_final_m"]),
             "pf_nees_final": float(pf_mc["nees_final_mean"]),
             "pf_convergence_rate": float(pf_mc["convergence_rate"]),
+            "pf_radial_p90_m": float(np.quantile(pf_mc["radial_error_final"], 0.9)),
+            "pf_reported_sigma_final_m": float(pf_mc["reported_sigma_final_m"]),
+            "pf_convergence_radius_m": conv_radius,
+            "pf_n_eff_min": float(pf_mc["n_eff_min"]),
+            "pf_weight_reset_fraction": float(pf_mc["weight_reset_run_fraction"]),
+            "pf_seed": int(pf_seed),
+            "pf_n_mc": int(params.n_pf_mc),
+            "pf_n_particles": n_particles,
+            "pf_roughening": float(params.pf_roughening),
+            # Per-trial final radial errors [m], ';'-separated, for trial-level
+            # bootstraps and convergence analysis downstream.
+            "pf_radial_error_final_m": ";".join(f"{e:.5g}" for e in pf_mc["radial_error_final"]),
         }
 
     # ------------------------------------------------------------------
@@ -518,6 +551,7 @@ def _run_scenario_inner(
         "trajectory_type": ttype_used,
         "sigma_a": float(sigma_a),
         "error_model": params.error_model,
+        "pcrb_gradient": params.pcrb_gradient,
         "map_size_capped": map_size_capped,
         "correlation_clamped": correlation_clamped,
         # Map metrics

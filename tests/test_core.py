@@ -194,7 +194,7 @@ def test_navigation_improvement_ratio_ge_1():
 # filtering.py — particle_filter
 # ---------------------------------------------------------------------------
 
-_EXPECTED_PF_KEYS = {"P_trajectory", "mean_trajectory", "error_trajectory", "pos_uncertainty", "n_eff"}
+_EXPECTED_PF_KEYS = {"P_trajectory", "mean_trajectory", "error_trajectory", "pos_uncertainty", "n_eff", "n_weight_resets"}
 
 
 def test_particle_filter_output_keys():

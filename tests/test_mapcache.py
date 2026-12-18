@@ -38,9 +38,45 @@ def test_pcrb_identical(field, path):
     prepared = prepare_map(field, DX)
     F, Q = ins_error_model(0.01, 1.0)
     P0 = np.eye(2) * 200.0**2
-    a = pcrb_trajectory(pos, field, DX, 0.1, P0, Q, F=F)
-    b = pcrb_trajectory(pos, field, DX, 0.1, P0, Q, F=F, gradients=prepared.gradients)
+    a = pcrb_trajectory(pos, field, DX, 0.1, P0, Q, F=F, gradient_method="central")
+    b = pcrb_trajectory(pos, field, DX, 0.1, P0, Q, F=F, gradients=prepared.gradients, gradient_method="central")
     np.testing.assert_array_equal(a, b)
+
+
+def test_interpolant_gradient_matches_interpolated_surface(field):
+    """The bound's Jacobian is the slope of the surface the PF measures."""
+    from geo_fixability.filtering import _interp_batch
+    from geo_fixability.navigation import interpolant_gradient
+
+    rng = np.random.default_rng(0)
+    half = field.shape[0] * DX / 2.0
+    eps = 1e-4 * DX
+    for _ in range(50):
+        # Stay inside one cell so the finite difference does not cross a kink.
+        cx, cy = (np.floor(rng.uniform(-0.8, 0.8, 2) * half / DX) + rng.uniform(0.2, 0.8, 2)) * DX
+        gx, gy = interpolant_gradient(field, cx, cy, DX)
+        h = lambda x, y: _interp_batch(field, np.array([x]), np.array([y]), DX)[0][0]
+        np.testing.assert_allclose(gx, (h(cx + eps, cy) - h(cx - eps, cy)) / (2 * eps), rtol=1e-5, atol=1e-9)
+        np.testing.assert_allclose(gy, (h(cx, cy + eps) - h(cx, cy - eps)) / (2 * eps), rtol=1e-5, atol=1e-9)
+
+
+def test_pcrb_gradient_methods(path):
+    """Both Jacobians agree on a plane; the interpolant one sees more slope on a rough map."""
+    pos, _ = path
+    F, Q = ins_error_model(0.01, 1.0)
+    P0 = np.eye(2) * 200.0**2
+    n = 256
+    jj, ii = np.meshgrid(np.arange(n), np.arange(n))
+    plane = 0.01 * jj - 0.02 * ii
+    a = pcrb_trajectory(pos, plane, DX, 0.1, P0, Q, F=F)
+    b = pcrb_trajectory(pos, plane, DX, 0.1, P0, Q, F=F, gradient_method="central")
+    np.testing.assert_allclose(a, b, rtol=1e-9)
+    rough = np.random.default_rng(1).standard_normal((n, n))
+    a = pcrb_trajectory(pos, rough, DX, 0.1, P0, Q, F=F)
+    b = pcrb_trajectory(pos, rough, DX, 0.1, P0, Q, F=F, gradient_method="central")
+    assert np.trace(a[-1]) < np.trace(b[-1])
+    with pytest.raises(ValueError):
+        pcrb_trajectory(pos, rough, DX, 0.1, P0, Q, F=F, gradient_method="nope")
 
 
 def test_features_identical(field, path):
