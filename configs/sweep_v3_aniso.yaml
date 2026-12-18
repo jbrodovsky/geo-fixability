@@ -1,0 +1,40 @@
+# Sweep v3 subset: anisotropic maps and trajectory geometry (M4, issues #31, #32).
+#
+# Same scenario ranges and 3DOF vehicle as sweep v2 (configs/sweep_v2_traj.yaml),
+# plus two map-cell dimensions:
+#   - anisotropy_ratio r: major-axis correlation length lambda*sqrt(r), minor
+#     lambda/sqrt(r) (geometric mean lambda); r = 1 is the isotropic control.
+#   - anisotropy_angle_deg: direction of the major axis, counter-clockwise from east.
+# Straight paths (transect) are oversampled (3 of 8 slots) for the
+# heading-dependence analysis; every scenario has a random initial heading
+# U(0, 360), so heading relative to the map's major axis is continuous.
+# Different seed from v2: new maps and noise streams throughout.
+#
+# Run with:  run-shard --config configs/sweep_v3_aniso.yaml --outdir runs/<id>   (PCRB only)
+design:
+  type: sobol
+  n: 16384                # power of 2 for Sobol balance; ~10k feasible
+  seed: 2028
+  realizations: 4
+  max_map_npix: 2048
+  margin: 1.25
+  trajectory_families: [transect, transect, transect, star, lawnmower, random_waypoints, figure8, dubins]
+  turn_rate_max_deg_s: 10.0
+  continuous:
+    sigma_init:     [10, 2000, log]       # m
+    speed:          [1, 30, log]          # m/s
+    duration:       [300, 3600, log]      # s
+    ins_drift_rate: [0.0139, 0.556, log]  # m/s: 50 m/hr .. 2 km/hr
+    sigma_meas:     [0.005, 1.0, log]     # field units
+  discrete:
+    beta:                 [0.7, 1.3, 2.0, 2.7, 3.5]
+    correlation_length:   [100, 300, 1000, 2500, 4500]   # m (geometric mean)
+    dx:                   [5, 10, 25, 50, 100, 250]      # m/px
+    anisotropy_ratio:     [1, 2, 4, 8]
+    anisotropy_angle_deg: [0, 45, 90, 135]
+fixed:
+  dt: 1.0
+  turn_rate_max_deg_s: 10.0
+  error_model: ins4
+output:
+  outdir: data/sweep_v3

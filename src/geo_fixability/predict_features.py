@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from geo_fixability.features import trajectory_map_features
+from geo_fixability.features import path_geometry_features, trajectory_features, trajectory_map_features
 
 __all__ = [
     "TRAJ_SHAPE_PREFIX",
@@ -38,7 +38,14 @@ _PATH_FEATURES = {
     "cumulative_fim_trace",
     "gradient_rms_along_path",
     "gradient_perpendicular_mean",
+    "gradient_parallel_mean",
+    "along_track_info",
+    "cross_track_info",
+    "fim_min_eig",
+    "fim_condition_number",
 }
+# Path-shape features (no map values needed, only the map correlation length)
+_SHAPE_FEATURES = {"revisit_fraction", "self_crossing_count", "heading_variance_rad2"}
 
 
 @dataclass(frozen=True)
@@ -179,6 +186,11 @@ def feature_row(
         if positions is None or times is None:
             positions, times = scenario_trajectory(sc)
         values.update(trajectory_map_features(positions, times, field, dx, sigma_meas))
+    if any(f in _SHAPE_FEATURES for f in feature_names):
+        if positions is None or times is None:
+            positions, times = scenario_trajectory(sc)
+        values.update(path_geometry_features(positions, lam))
+        values["heading_variance_rad2"] = trajectory_features(positions, times)["heading_variance_rad2"]
 
     row = np.empty(len(feature_names))
     for i, name in enumerate(feature_names):

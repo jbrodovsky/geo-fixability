@@ -21,7 +21,14 @@ def map_base_metrics(field: np.ndarray) -> dict[str, float]:
     Returns
     -------
     dict with keys ``gradient_rms`` [field_units/pixel], ``information_index``
-    [0, 1], ``correlation_length_px`` [pixels], ``ny`` and ``nx`` [pixels].
+    [0, 1], ``correlation_length_px`` [pixels], ``anisotropy_index`` [0, 1],
+    ``major_axis_deg`` [deg, 0..180), ``ny`` and ``nx`` [pixels].
+
+    ``anisotropy_index`` and ``major_axis_deg`` come from the map-averaged
+    structure tensor ``T = mean(g g')`` (east, north gradient):
+    ``(l1 - l2) / (l1 + l2)`` of its eigenvalues (0 isotropic, 1 all
+    gradient along one direction), and the direction of features' long axis,
+    perpendicular to the dominant gradient, counter-clockwise from east.
     """
     ny, nx = field.shape
 
@@ -30,6 +37,15 @@ def map_base_metrics(field: np.ndarray) -> dict[str, float]:
     # white noise, gradient_rms ≈ 1.0; for flat fields, gradient_rms = 0.
     gy, gx = np.gradient(field)
     gradient_rms = float(np.sqrt(np.mean(gx**2 + gy**2)))
+
+    # --- Structure tensor (east, north); rows run south so north = -d/d_row ---
+    gn = -gy
+    txx, tyy, txy = float(np.mean(gx * gx)), float(np.mean(gn * gn)), float(np.mean(gx * gn))
+    tr = txx + tyy
+    root = float(np.hypot(txx - tyy, 2.0 * txy))
+    anisotropy_index = root / tr if tr > 0.0 else 0.0
+    grad_dir = 0.5 * np.degrees(np.arctan2(2.0 * txy, txx - tyy))
+    major_axis_deg = float((grad_dir + 90.0) % 180.0)
 
     # --- Power spectral density ---
     # psd_full keeps DC so the ACF peak at zero lag reflects total variance.
@@ -82,6 +98,8 @@ def map_base_metrics(field: np.ndarray) -> dict[str, float]:
         "gradient_rms": gradient_rms,
         "information_index": information_index,
         "correlation_length_px": correlation_length_px,
+        "anisotropy_index": anisotropy_index,
+        "major_axis_deg": major_axis_deg,
         "ny": ny,
         "nx": nx,
     }
@@ -246,4 +264,6 @@ def map_information_content(
         "correlation_length_m": correlation_length_px * dx,
         "localization_bound_px": localization_bound_px,
         "localization_bound_m": localization_bound_px * dx,
+        "anisotropy_index": float(base.get("anisotropy_index", float("nan"))),
+        "major_axis_deg": float(base.get("major_axis_deg", float("nan"))),
     }
