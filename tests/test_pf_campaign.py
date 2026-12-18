@@ -115,3 +115,24 @@ def test_trajectory_family_independent_of_continuous_inputs():
     assert _family_eta2(legacy, "sigma_init") > 0.5               # the old draw is the confounded one
     with pytest.raises(ValueError):
         sobol_design(dict(design, family_draw="nope"), {"error_model": "ins4"})
+
+
+def test_rebase_bound_recomputes_convergence():
+    import pandas as pd
+    from geo_fixability.baselines import CEP_FACTOR
+    from geo_fixability.scripts.analyze_pf import rebase_bound
+
+    base = {"noise_seed": [1, 2], "sigma_init": [10.0, 20.0], "sigma_meas": [0.1, 0.2], "map_seed": [7, 7],
+            "trajectory_type": ["star", "star"], "dx": [5.0, 5.0]}
+    pf = pd.DataFrame(base | {"final_cep_m": [100.0, 100.0], "pf_final_cep_m": [9.0, 9.0],
+                              "pf_convergence_rate": [1.0, 1.0], "pf_convergence_radius_m": [1.0, 1.0],
+                              "pf_radial_error_final_m": ["1;2;30", "1;2;3"]})
+    sigma = 4.0                                   # new bound: sqrt(trace P) = 4 m -> radius 12 m
+    sweep = pd.DataFrame(base | {"final_cep_m": [CEP_FACTOR * sigma / np.sqrt(2)] * 2,
+                                 "pf_final_cep_m": [np.nan] * 2})[::-1]
+    out = rebase_bound(pf, sweep)
+    assert out.noise_seed.tolist() == [1, 2] and out.pf_final_cep_m.tolist() == [9.0, 9.0]
+    np.testing.assert_allclose(out.pf_convergence_radius_m, 12.0)
+    np.testing.assert_allclose(out.pf_convergence_rate, [2 / 3, 1.0])
+    with pytest.raises(ValueError):
+        rebase_bound(pf, sweep.assign(sigma_init=[1.0, 2.0]))

@@ -257,3 +257,13 @@ uv run analyze-pf --csv runs/<run-id>/merged.csv.gz --outdir data/analysis_pf
 ```
 
 `configs/pf_campaign_v2.yaml` selects a subset of the sweep v2 design (`design.subset`), so each PF scenario is identical to a PCRB row. The particle count is chosen per scenario: `n_particles` when σ0 divided by the measured correlation length is at most `pf_large_threshold`, otherwise `n_particles_large`. The count used is recorded in `pf_n_particles`, and the per-trial final radial errors in `pf_radial_error_final_m`.
+
+## Bound Jacobian (2026-12-18)
+
+`pcrb_trajectory` evaluates the measurement Jacobian as the exact gradient of the bilinearly interpolated map (`gradient_method="interpolant"`, `ScenarioParams.pcrb_gradient`), which is the surface the particle filter measures. Runs before commit `f6bb5a0` inclusive used interpolated central differences (`pcrb_gradient: central` under `fixed:` reproduces them); that bound is too large on rough or coarsely sampled maps and the PF beat it in 9 % of converged scenarios (#27). Map features (`gradient_rms`, `localization_bound_m`, `cumulative_fim_trace`) still use central differences.
+
+PF trials do not depend on the bound. After a change to the bound, regenerate the PCRB sweep and pass it to the analysis instead of rerunning the campaign:
+
+```bash
+uv run analyze-pf --csv runs/<pf-id>/merged.csv.gz --bound-from runs/<sweep-id>/merged.csv.gz
+```

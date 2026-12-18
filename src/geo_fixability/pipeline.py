@@ -116,6 +116,9 @@ class ScenarioParams:
     pf_large_threshold: float = 0.3
     error_model: str = "ins4"        # "ins4" (4-state INS error, #43) | "fixed_q" (legacy)
     sigma_v0: float = 0.0            # initial INS velocity-error std [m/s] (ins4 only)
+    # Measurement Jacobian of the bound: "interpolant" (exact gradient of the
+    # bilinearly interpolated map, matches the PF) | "central" (pre-2026-12-18 runs).
+    pcrb_gradient: str = "interpolant"
 
     # Reproducibility / design (#14). None -> legacy behaviour (everything from ``seed``).
     map_seed: int | None = None        # seeds the map realisation; shared by scenarios on one map
@@ -449,6 +452,7 @@ def _run_scenario_inner(
         F=F_ins,
         sigma_v0=params.sigma_v0,
         gradients=prepared.gradients,
+        gradient_method=params.pcrb_gradient,
     )
     pcrb_nav = navigation_improvement(P_traj)
 
@@ -547,6 +551,7 @@ def _run_scenario_inner(
         "trajectory_type": ttype_used,
         "sigma_a": float(sigma_a),
         "error_model": params.error_model,
+        "pcrb_gradient": params.pcrb_gradient,
         "map_size_capped": map_size_capped,
         "correlation_clamped": correlation_clamped,
         # Map metrics

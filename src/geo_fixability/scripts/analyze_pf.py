@@ -84,6 +84,44 @@ def _save(df: pd.DataFrame, path: Path) -> None:
     print(f"  -> {path}")
 
 
+def rebase_bound(pf: pd.DataFrame, sweep: pd.DataFrame) -> pd.DataFrame:
+    """
+    Replace a PF campaign's bound columns with those of a matched PCRB sweep.
+
+    The campaign is a subset of the sweep design (joined on ``noise_seed``) and
+    its PF trials do not depend on the bound, so when only the bound changes
+    the trials need not be rerun. Every non-``pf_`` column is taken from the
+    sweep; ``pf_convergence_radius_m`` (3 sigma of the bound, or one pixel) and
+    ``pf_convergence_rate`` are recomputed from the stored per-trial errors.
+
+    Parameters
+    ----------
+    pf : DataFrame
+        Merged PF campaign rows (with ``pf_radial_error_final_m``).
+    sweep : DataFrame
+        Merged PCRB sweep rows from the same design.
+
+    Returns
+    -------
+    DataFrame
+        One row per campaign scenario, in campaign order.
+    """
+    pf_cols = [c for c in pf.columns if c.startswith("pf_")]
+    out = pf[["noise_seed", *pf_cols]].merge(sweep.drop(columns=pf_cols, errors="ignore"), on="noise_seed",
+                                             how="left", validate="one_to_one")
+    if out["final_cep_m"].isna().any():
+        raise ValueError("Some campaign scenarios are missing from the sweep; are the designs matched?")
+    for c in ("sigma_init", "sigma_meas", "map_seed", "trajectory_type"):
+        if not (out[c].to_numpy() == pf[c].to_numpy()).all():
+            raise ValueError(f"Campaign and sweep disagree on {c!r}; are the designs matched?")
+    # final_cep = CEP_FACTOR * sqrt(trace(P)/2)  ->  sqrt(trace(P)) = sqrt(2) * final_cep / CEP_FACTOR
+    radius = np.maximum(3.0 * np.sqrt(2.0) * out["final_cep_m"].to_numpy() / CEP_FACTOR, out["dx"].to_numpy())
+    out["pf_convergence_radius_m"] = radius
+    out["pf_convergence_rate"] = (_trial_matrix(out) < radius[:, None]).mean(axis=1)
+    order = [c for c in pf.columns if c in out.columns]
+    return out[order + [c for c in out.columns if c not in order]]
+
+
 # ---------------------------------------------------------------------------
 
 
@@ -324,12 +362,21 @@ def main() -> None:
     ap.add_argument("--outdir", default="data/analysis_pf")
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--n-boot", type=int, default=300)
+    ap.add_argument("--bound-from", default=None,
+                    help="Merged PCRB sweep of the same design: take the bound (and every other non-PF column) "
+                         "from it instead of the campaign file. Use after the bound changes without rerunning the PF.")
     args = ap.parse_args()
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    raw = pd.read_csv(args.csv, low_memory=False)
-    df = _load_data(args.csv)
+    csv = args.csv
+    if args.bound_from:
+        rebased = rebase_bound(pd.read_csv(args.csv, low_memory=False), pd.read_csv(args.bound_from, low_memory=False))
+        csv = str(outdir / "campaign_rebased.csv.gz")
+        rebased.to_csv(csv, index=False)
+        print(f"Bound columns taken from {args.bound_from} -> {csv}")
+    raw = pd.read_csv(csv, low_memory=False)
+    df = _load_data(csv)
     df = df[df[PF_MSE].notna() & (df[PF_MSE] > 0)].reset_index(drop=True)
     if df.empty:
         raise SystemExit("No rows with PF results; was the campaign run with --run-pf?")
