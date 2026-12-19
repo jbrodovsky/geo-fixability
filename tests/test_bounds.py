@@ -121,3 +121,75 @@ def test_envelope_threshold_and_scaling_classes():
     ])
     klass = classify_scaling(runs).set_index("noise_seed")["klass"]
     assert klass.to_dict() == {1: "converged", 2: "broad", 3: "overconfident"}
+
+
+def test_zzb_with_correlated_information_recovers_bcrb():
+    """
+    A plane tilted at 30 deg read along a straight path: the information is
+    rank-1-like (strongly correlated east/north). With offsets along the axes
+    only, the ZZB per axis is ~1/J_aa, far below the BCRB; the
+    information-optimal test offset recovers the BCRB (linear-Gaussian, so
+    the two must agree).
+    """
+    n = 512
+    jj, ii = np.meshgrid(np.arange(n), np.arange(n))
+    east, north = DX * (jj - n / 2.0), -DX * (ii - n / 2.0)
+    ang, slope = np.deg2rad(30.0), 1e-3
+    field = slope * (np.cos(ang) * east + np.sin(ang) * north)
+    k = 40
+    pos = np.column_stack([np.linspace(-400, 400, k), np.linspace(-100, 100, k)])
+    s0, sm = 100.0, 0.05
+    b = static_bcrb(field, DX, pos, sm, s0)
+    axes_only = ziv_zakai_bound(field, DX, pos, sm, s0, n_x=1500, n_h=96)
+    with_info = ziv_zakai_bound(field, DX, pos, sm, s0, n_x=1500, n_h=96, info=b["info"])
+    assert axes_only["rms_m"] < 0.5 * b["rms_m"]
+    np.testing.assert_allclose(with_info["var_axes"], b["var_axes"], rtol=0.1)
+
+
+def _tilted_plane(n=1024, ang_deg=30.0, slope=1e-3):
+    jj, ii = np.meshgrid(np.arange(n), np.arange(n))
+    east, north = DX * (jj - n / 2.0), -DX * (ii - n / 2.0)
+    ang = np.deg2rad(ang_deg)
+    return slope * (np.cos(ang) * east + np.sin(ang) * north)
+
+
+def test_sequential_wwb_linear_gaussian_matches_kalman():
+    """On a plane the dynamic problem is linear-Gaussian: the WWB equals the Kalman (smoother) covariance."""
+    from geo_fixability.bounds import sequential_wwb
+
+    field = _tilted_plane()
+    t = np.arange(200.0)
+    pos = np.column_stack([3.0 * t - 300, 400 * np.sin(t / 40)])   # curved path, so both axes are observed
+    out = sequential_wwb(field, DX, pos, sigma_meas=0.05, sigma_init=80.0, sigma_a=0.01, n_mc=16)
+    np.testing.assert_allclose(out["cov"], out["local_cov"], rtol=0.02, atol=1e-3 * np.trace(out["local_cov"]))
+
+
+def test_sequential_wwb_static_periodic_ambiguity():
+    """Static case (no drift) on a periodic map: WWB well above the local bound and below the exact MMSE."""
+    from geo_fixability.bounds import sequential_wwb
+
+    n, period = 1024, 400.0
+    jj, ii = np.meshgrid(np.arange(n), np.arange(n))
+    field = np.sin(2 * np.pi * DX * jj / period) + np.sin(2 * np.pi * DX * ii / (1.7 * period))
+    t = np.linspace(0, 1, 40)
+    pos = np.column_stack([200 * t - 100, 80 * np.sin(5 * t)])
+    s0, sm = 300.0, 0.3
+    b = static_bcrb(field, DX, pos, sm, s0)
+    w = sequential_wwb(field, DX, pos, sm, s0, sigma_a=0.0, n_mc=400, n_peaks=8)
+    g = static_grid_mmse(field, DX, pos, sm, s0, spacing=8.0, n_trials=300, half_width_factor=4.0)
+    assert w["rms_m"] > 10 * b["rms_m"]           # sees the look-alikes (exact MMSE ~50x the BCRB)
+    assert w["rms_m"] < 1.15 * g["rms_m"]          # and stays a lower bound
+
+
+def test_ambiguity_peaks_finds_periodic_lookalikes():
+    from geo_fixability.bounds import ambiguity_peaks
+
+    n, period = 1024, 400.0
+    jj, ii = np.meshgrid(np.arange(n), np.arange(n))
+    field = np.sin(2 * np.pi * DX * jj / period) + np.sin(2 * np.pi * DX * ii / (1.7 * period))
+    t = np.linspace(0, 1, 40)
+    pos = np.column_stack([200 * t - 100, 80 * np.sin(5 * t)])
+    pk = ambiguity_peaks(field, DX, pos, 0.3, 300.0, n_peaks=3)
+    lattice = np.array([[400.0, 0.0], [0.0, 680.0], [400.0, 680.0], [-400.0, 680.0]])
+    for d in pk:
+        assert min(min(np.hypot(*(d - c)), np.hypot(*(d + c))) for c in lattice) < 5.0

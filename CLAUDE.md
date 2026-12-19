@@ -82,3 +82,9 @@ All source code lives in `src/geo_fixability/`:
 ## General git tools
 
 You have acces to the basic `git` tool and commands as well as the `gh` tool for interacting with GitHub.
+## Long-running jobs: use GCP Batch
+
+Run long simulations and batch processing (sweeps, PF campaigns, large bound
+campaigns; anything over about an hour on the local machine) on GCP Batch, not
+locally. Commit first, then `bash infra/gcp/submit.sh <config> <n_shards>`
+(see `infra/README.md`). Keep only smoke tests and short analyses local.
