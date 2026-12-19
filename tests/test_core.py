@@ -254,6 +254,8 @@ _EXPECTED_METRIC_KEYS = {
     "localization_bound_m",
     "spatial_diversity_index",
     "localization_index",
+    "anisotropy_index",
+    "major_axis_deg",
 }
 
 
@@ -373,6 +375,7 @@ _EXPECTED_INTERACTION_KEYS = {
     "gradient_rms_along_path", "gradient_parallel_mean",
     "gradient_perpendicular_mean", "gradient_alignment_variance",
     "cumulative_fim_trace", "localization_bound_along_path_m", "fraction_oob",
+    "along_track_info", "cross_track_info", "fim_min_eig", "fim_condition_number",
 }
 
 
@@ -604,3 +607,52 @@ def test_build_scenario_matches_run_scenario():
     assert row["map_npix"] == g.map_npix and row["trajectory_type"] == g.trajectory_type
     assert g.field.shape == (g.map_npix, g.map_npix)
     assert abs(row["total_distance"] - np.linalg.norm(np.diff(g.positions, axis=0), axis=1).sum()) < 1e-6
+
+
+def test_anisotropic_field_orientation_and_scale():
+    from geo_fixability.metrics import map_base_metrics
+    from geo_fixability.pipeline import _get_field
+
+    iso = _get_field(5, 512, 2.0, 20.0)
+    assert map_base_metrics(iso)["anisotropy_index"] < 0.1
+    for angle in (0.0, 30.0, 120.0):
+        f = _get_field(5, 512, 2.0, 20.0, 4.0, angle)
+        b = map_base_metrics(f)
+        assert abs(f.mean()) < 1e-9 and abs(f.std() - 1.0) < 1e-9
+        assert b["anisotropy_index"] > 0.6
+        assert min(abs(b["major_axis_deg"] - angle), 180 - abs(b["major_axis_deg"] - angle)) < 5.0
+
+
+def test_path_geometry_features_simple_cases():
+    from geo_fixability.features import path_geometry_features
+
+    line = np.column_stack([np.linspace(0, 1000, 200), np.zeros(200)])
+    g = path_geometry_features(line, 100.0)
+    assert g["revisit_fraction"] == 0.0 and g["self_crossing_count"] == 0.0
+    t = np.linspace(0, 4 * np.pi, 400)                     # two laps of a circle
+    circle = 500 * np.column_stack([np.cos(t), np.sin(t)])
+    g = path_geometry_features(circle, 100.0)
+    assert 0.4 < g["revisit_fraction"] < 0.6
+    t = np.linspace(0, 2 * np.pi, 400)                     # one figure-eight: one crossing
+    eight = 500 * np.column_stack([np.sin(t), np.sin(t) * np.cos(t)])
+    assert path_geometry_features(eight, 100.0)["self_crossing_count"] == 1.0
+
+
+def test_fim_condition_number_straight_path_on_ridge_map():
+    from geo_fixability.features import trajectory_map_features
+
+    n, dx = 256, 10.0
+    jj, _ = np.meshgrid(np.arange(n), np.arange(n))
+    field = np.sin(2 * np.pi * jj / 40.0)                  # varies east only: gradient always east
+    pos = np.column_stack([np.linspace(-500, 500, 100), np.linspace(-200, 200, 100)])
+    f = trajectory_map_features(pos, np.arange(100.0), field, dx, 0.1)
+    assert f["fim_condition_number"] >= 1e10 and f["fim_min_eig"] < 1e-9 * f["cumulative_fim_trace"]
+    np.testing.assert_allclose(f["along_track_info"] + f["cross_track_info"],
+                               f["cumulative_fim_trace"] * 99 / 100, rtol=0.05)
+
+
+def test_v2_design_unchanged_by_anisotropy_support():
+    from geo_fixability.design import _cell_seed
+
+    assert _cell_seed(2.0, 300.0, 25.0, 1, 2027) == _cell_seed(2.0, 300.0, 25.0, 1, 2027, ())
+    assert _cell_seed(2.0, 300.0, 25.0, 1, 2027) != _cell_seed(2.0, 300.0, 25.0, 1, 2027, (4.0, 30.0))

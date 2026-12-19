@@ -62,7 +62,7 @@ SPECTRAL = SPECTRAL_FEATURES
 # Features in [0, 1] or one-hot stay linear; every other input is positive and
 # spans decades, so scale-sensitive models see its log10.
 _LINEAR_PREFIXES = ("traj_is_",)
-_LINEAR_NAMES = set(SPECTRAL)
+_LINEAR_NAMES = set(SPECTRAL) | {"revisit_fraction", "self_crossing_count", "heading_variance_rad2", "anisotropy_index"}
 
 # Feature set recommended by the ablation (see #53): no spectral indices.
 FINAL_FEATURES_DROP = SPECTRAL

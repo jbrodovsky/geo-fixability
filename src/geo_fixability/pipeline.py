@@ -135,26 +135,57 @@ class ScenarioParams:
     heading_deg: float = 0.0
     max_map_npix: int = 2048        # hard cap on field size (pixels per side)
 
+    # Anisotropic maps (#32). The map's correlation length is lambda_c * sqrt(r)
+    # along its major axis and lambda_c / sqrt(r) across it (geometric mean
+    # lambda_c, so anisotropy does not change the overall scale). The major
+    # axis points anisotropy_angle_deg counter-clockwise from east.
+    anisotropy_ratio: float = 1.0
+    anisotropy_angle_deg: float = 0.0
+
 
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
 
 
+# Path-geometry and directional-information features written to every row (#31).
+GEOMETRY_COLUMNS = (
+    "gradient_rms_along_path", "gradient_perpendicular_mean", "gradient_parallel_mean",
+    "heading_variance_rad2", "along_track_info", "cross_track_info", "fim_min_eig",
+    "fim_condition_number", "revisit_fraction", "self_crossing_count",
+)
+
 _FIELD_CACHE: dict[tuple, np.ndarray] = {}
 _FIELD_CACHE_MAX = 8
 
 
-def _get_field(map_seed: int, npix: int, beta: float, corr_len_px: float) -> np.ndarray:
-    """Generate (or reuse) the map for a seed; scenarios on one map share it."""
+def _field_key(map_seed: int, npix: int, beta: float, corr_len_px: float,
+               anisotropy_ratio: float = 1.0, anisotropy_angle_deg: float = 0.0) -> tuple:
     key = (int(map_seed), int(npix), float(beta), float(corr_len_px))
+    if anisotropy_ratio != 1.0:
+        key += (float(anisotropy_ratio), float(anisotropy_angle_deg))
+    return key
+
+
+def _get_field(map_seed: int, npix: int, beta: float, corr_len_px: float,
+               anisotropy_ratio: float = 1.0, anisotropy_angle_deg: float = 0.0) -> np.ndarray:
+    """Generate (or reuse) the map for a seed; scenarios on one map share it."""
+    key = _field_key(map_seed, npix, beta, corr_len_px, anisotropy_ratio, anisotropy_angle_deg)
     field = _FIELD_CACHE.get(key)
     if field is None:
         rng_state = np.random.get_state()
         np.random.seed(int(map_seed))
-        field = generate_field_spectral(
-            shape=(npix, npix), beta=beta, correlation_length=corr_len_px,
-        )
+        if anisotropy_ratio == 1.0:
+            field = generate_field_spectral(
+                shape=(npix, npix), beta=beta, correlation_length=corr_len_px,
+            )
+        else:
+            # generate_field_spectral stretches the correlation length by r along
+            # its rotated axis, which (in east-north) points at +angle from east.
+            field = generate_field_spectral(
+                shape=(npix, npix), beta=beta, correlation_length=corr_len_px / math.sqrt(anisotropy_ratio),
+                anisotropy_ratio=anisotropy_ratio, angle=math.radians(anisotropy_angle_deg),
+            )
         np.random.set_state(rng_state)
         if len(_FIELD_CACHE) >= _FIELD_CACHE_MAX:
             _FIELD_CACHE.pop(next(iter(_FIELD_CACHE)))
@@ -365,8 +396,9 @@ def build_scenario(params: ScenarioParams | dict) -> ScenarioGeometry:
     else:
         map_npix, map_extent_m, corr_len_px = _compute_map_geometry(params)
     map_seed = params.seed if params.map_seed is None else params.map_seed
-    field = _get_field(map_seed, map_npix, params.beta, corr_len_px)
-    prepared = _get_prepared((int(map_seed), int(map_npix), float(params.beta), float(corr_len_px)), field, params.dx)
+    aniso = (params.anisotropy_ratio, params.anisotropy_angle_deg)
+    field = _get_field(map_seed, map_npix, params.beta, corr_len_px, *aniso)
+    prepared = _get_prepared(_field_key(map_seed, map_npix, params.beta, corr_len_px, *aniso), field, params.dx)
     positions, times, ttype_used = _generate_trajectory(params, map_extent_m)
     return ScenarioGeometry(field, prepared, positions, times, ttype_used, map_npix, map_extent_m,
                             corr_len_px, int(map_seed))
@@ -593,6 +625,13 @@ def _run_scenario_inner(
         "total_distance": float(features.get("total_distance_m", _NaN)),
         "effective_dof": float(features.get("effective_dof", _NaN)),
         "cumulative_fim_trace": float(features.get("cumulative_fim_trace", _NaN)),
+        **{k: float(features.get(k, _NaN)) for k in GEOMETRY_COLUMNS},
+        # Anisotropy (#32): requested, and measured from the map
+        "anisotropy_ratio": float(params.anisotropy_ratio),
+        "anisotropy_angle_deg": float(params.anisotropy_angle_deg),
+        "heading_deg": float(params.heading_deg),
+        "anisotropy_index": float(map_metrics.get("anisotropy_index", _NaN)),
+        "major_axis_deg": float(map_metrics.get("major_axis_deg", _NaN)),
         # PF results (NaN if not run)
         "pf_final_cep_m": pf_final_cep,
         "pf_improvement_ratio": pf_improvement_ratio,

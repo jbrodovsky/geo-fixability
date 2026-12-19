@@ -81,6 +81,20 @@ INTERACTION_FEATURES = [
     "dx_m",
 ]
 
+# Path-geometry and directional-information features (#31) and measured map
+# anisotropy (#32). Used by "full"/"final" only where the columns exist
+# (sweep v3, or v2 after recompute-features).
+GEOMETRY_FEATURES = [
+    "along_track_info",
+    "cross_track_info",
+    "fim_min_eig",
+    "fim_condition_number",
+    "revisit_fraction",
+    "self_crossing_count",
+    "heading_variance_rad2",
+]
+ANISOTROPY_FEATURES = ["anisotropy_index"]
+
 # Navigation-system settings varied by sweep v2 (absent or fixed in v1)
 NAV_FEATURES = [
     "ins_drift_rate",   # m/s, INS position drift rate
@@ -177,6 +191,7 @@ def _select_features(df: pd.DataFrame, mode: str = "auto") -> list[str]:
     if mode in ("full", "final"):
         features = ALL_FEATURES + [c for c in INTERACTION_FEATURES if has(c)]
         features += [c for c in NAV_FEATURES if has(c)]
+        features += [c for c in GEOMETRY_FEATURES + ANISOTROPY_FEATURES if has(c)]
         features += _traj_shape_features(df)
         if mode == "final":
             features = [f for f in features if f not in SPECTRAL_FEATURES]

@@ -29,6 +29,11 @@ Design rules
   made before the fix.
 * **Seeds.** ``map_seed`` depends only on (cell, realization); ``noise_seed``
   is unique per scenario. Both are recorded in every output row.
+* **Anisotropy (#32).** ``anisotropy_ratio`` and ``anisotropy_angle_deg`` may
+  be given as ``discrete`` keys; they become part of the map cell and its
+  seed. Feasibility uses the major-axis correlation length
+  ``lambda * sqrt(r)`` for map size and the minor ``lambda / sqrt(r)`` for
+  resolution. Without them the design and its seeds are unchanged.
 
 Config section
 --------------
@@ -67,10 +72,14 @@ import numpy as np
 from geo_fixability.pipeline import ScenarioParams, _round_up_to_multiple
 
 _N_ARMS = 8
+_ANISO_KEYS = ("anisotropy_ratio", "anisotropy_angle_deg")
 
 
-def _cell_seed(beta: float, lam: float, dx: float, r: int, base: int) -> int:
-    key = f"{base}|{beta:.6g}|{lam:.6g}|{dx:.6g}|{r}".encode()
+def _cell_seed(beta: float, lam: float, dx: float, r: int, base: int, extra: tuple = ()) -> int:
+    key = f"{base}|{beta:.6g}|{lam:.6g}|{dx:.6g}|{r}"
+    if extra:                                   # anisotropic cells (#32); isotropic seeds unchanged
+        key += "|" + "|".join(f"{v:.6g}" for v in extra)
+    key = key.encode()
     return zlib.crc32(key) & 0x7FFFFFFF
 
 
@@ -163,30 +172,40 @@ def sobol_design(design: dict, fixed: dict | None = None) -> tuple[list[Scenario
     else:
         fam = None
         span = 2.0 * vals["speed"] * vals["duration"] / (2 * _N_ARMS)  # 2 D
-    need_m = np.maximum(margin * span, 10.0 * vals["correlation_length"])
+    # Anisotropic maps (#32): major-axis correlation length lambda*sqrt(r),
+    # minor lambda/sqrt(r). Anisotropy is part of the map cell (and its seed).
+    map_keys = ["beta", "correlation_length", "dx"] + [k for k in _ANISO_KEYS if k in disc]
+    stretch = np.sqrt(vals["anisotropy_ratio"]) if "anisotropy_ratio" in disc else np.ones(n)
+    lam_major, lam_minor = vals["correlation_length"] * stretch, vals["correlation_length"] / stretch
+    need_m = np.maximum(margin * span, 10.0 * lam_major)
+
+    def cell_of(i: int) -> tuple:
+        return tuple(float(vals[k][i]) for k in map_keys)
 
     # One fixed map size per cell: big enough for the largest *feasible* need in the cell.
-    cells = sorted({(b, l, d) for b, l, d in zip(vals["beta"], vals["correlation_length"], vals["dx"])})
+    cell_idx: dict[tuple, list[int]] = {}
+    for i in range(n):
+        cell_idx.setdefault(cell_of(i), []).append(i)
+    cells = sorted(cell_idx)
     cell_npix: dict[tuple, int] = {}
     reasons = {"map_too_large": 0, "lambda_unresolved": 0, "lambda_too_large": 0}
     ok = np.ones(n, dtype=bool)
     for i in range(n):
-        lam_px = vals["correlation_length"][i] / vals["dx"][i]
         npix_need = _round_up_to_multiple(math.ceil(need_m[i] / vals["dx"][i]), 64)
-        if lam_px < 2.0:
+        if lam_minor[i] / vals["dx"][i] < 2.0:
             ok[i] = False
             reasons["lambda_unresolved"] += 1
         elif npix_need > cap:
             ok[i] = False
             reasons["map_too_large"] += 1
     for c in cells:
-        m = ok & (vals["beta"] == c[0]) & (vals["correlation_length"] == c[1]) & (vals["dx"] == c[2])
-        if not m.any():
+        m = np.array(cell_idx[c])
+        m = m[ok[m]]
+        if not len(m):
             continue
         cell_npix[c] = min(cap, _round_up_to_multiple(math.ceil(need_m[m].max() / c[2]), 64))
     for i in np.where(ok)[0]:
-        c = (vals["beta"][i], vals["correlation_length"][i], vals["dx"][i])
-        if vals["correlation_length"][i] / vals["dx"][i] > cell_npix[c] / 10.0:
+        if lam_major[i] / vals["dx"][i] > cell_npix[cell_of(i)] / 10.0:
             ok[i] = False
             reasons["lambda_too_large"] += 1
 
@@ -207,7 +226,7 @@ def sobol_design(design: dict, fixed: dict | None = None) -> tuple[list[Scenario
 
     scenarios: list[ScenarioParams] = []
     for i in np.where(ok & keep)[0]:
-        c = (vals["beta"][i], vals["correlation_length"][i], vals["dx"][i])
+        c = cell_of(int(i))
         kw = dict(base)
         kw.update({k: float(vals[k][i]) for k in cont_keys + disc_keys})
         r = int(real[i])
@@ -216,7 +235,7 @@ def sobol_design(design: dict, fixed: dict | None = None) -> tuple[list[Scenario
             kw["heading_deg"] = float(heading_of[int(i)])
         kw.update(
             realization=r,
-            map_seed=_cell_seed(*c, r, seed),
+            map_seed=_cell_seed(*c[:3], r, seed, c[3:]),
             noise_seed=seed * 1_000_003 + int(i),
             pf_seed=seed * 1_000_003 + int(i),
             seed=seed * 1_000_003 + int(i),
