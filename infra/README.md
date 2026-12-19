@@ -53,6 +53,18 @@ RUN_ID=<same id> bash infra/gcp/submit.sh ...          # resume a partially fini
 gcloud storage cp -r gs://$BUCKET/runs/<run-id> runs/ && uv run merge-shards --outdir runs/<run-id>
 ```
 
+Other campaign scripts (`zzb-campaign`, `wwb-campaign`) shard the same way and checkpoint every
+finished scenario to `<outdir>/rows/shard_<i>.jsonl`. Pass them with `CMD`; `{OUT}` is the run's
+bucket folder and `{IN}` is `gs://$BUCKET/runs/inputs` (upload inputs there first):
+
+```bash
+gcloud storage cp data/analysis_pf/campaign_rebased.csv.gz gs://$BUCKET/runs/inputs/
+CMD="zzb-campaign --campaign {IN}/campaign_rebased.csv.gz --outdir {OUT}" \
+  bash infra/gcp/submit.sh configs/pf_campaign_v2.yaml 32
+gcloud storage cp -r gs://$BUCKET/runs/<run-id> data/analysis_m3/ && \
+  uv run zzb-campaign --collect-only --outdir data/analysis_m3/<run-id>
+```
+
 Defaults: `c2d-standard-16` Spot, one shard per VM, 4 VMs at a time (`PARALLELISM`, sized for a new project's CPU quota), 4 retries on preemption.
 Override with `MACHINE_TYPE`, `CPU_MILLI`, `MEMORY_MIB`, `PARALLELISM`. The
 script refuses to run with uncommitted changes in `src/`, so every result maps to a commit.

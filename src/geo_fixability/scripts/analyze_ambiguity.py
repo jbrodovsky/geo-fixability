@@ -17,6 +17,9 @@ Three outputs, all from existing runs:
    (error far above the reported uncertainty: collapsed onto a wrong mode).
 3. **Posterior pictures.** Exact posteriors of the static offset problem for
    growing initial uncertainty, showing the look-alike modes.
+4. **Ziv-Zakai screen** (``--zzb``, output of ``zzb-campaign``). Static
+   ZZB / BCRB as a flag for scenarios where the PCRB fails, against and
+   together with the path length / sigma0 envelope (#29).
 
 Usage::
 
@@ -173,18 +176,86 @@ def plot_posteriors(out: Path, beta: float = 2.0, map_seed: int = 11, sigma_meas
     plt.close(fig)
 
 
+def zzb_screen(d: pd.DataFrame, zzb: pd.DataFrame, out: Path, flag: float = 1.5) -> dict:
+    """
+    Static ZZB / BCRB as a screen for PCRB failure on the PF campaign.
+
+    Scores, as AUC for "the bound does not hold" and for "under 90 % of trials
+    converge": -log(path/sigma0), log(ZZB/BCRB), and both together (logistic
+    regression, out-of-fold on held-out maps). Then the flag ZZB/BCRB > ``flag``
+    inside and outside the path/sigma0 >= 30 envelope.
+    """
+    import json
+
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import roc_auc_score
+
+    from geo_fixability.evaluation import grouped_kfold
+
+    m = d.merge(zzb[zzb.status == "ok"], on="noise_seed", how="inner")
+    # ZZB << BCRB only where the BCRB is below the smallest test separation
+    # (h_min = 1e-4 sigma0): every tested offset is perfectly resolved, i.e. no
+    # ambiguity at any resolved scale. For screening that is ratio 1.
+    unresolved = m["zzb_over_bcrb"] < 0.9
+    m["zzb_over_bcrb"] = m["zzb_over_bcrb"].clip(lower=1.0)
+    m["log_zzb_ratio"] = np.log(m["zzb_over_bcrb"])
+    m["neg_log_path"] = -np.log(m["path_over_s0"])
+    m["flag"] = m["zzb_over_bcrb"] > flag
+    res: dict = {"n": len(m), "flag_threshold": flag, "frac_flagged": float(m["flag"].mean()),
+                 "n_zzb_below_bcrb_clipped": int(unresolved.sum()),
+                 "clipped_frac_nonconverged": float((m.loc[unresolved, "pf_convergence_rate"] < 0.9).mean())}
+    X2 = m[["neg_log_path", "log_zzb_ratio"]].to_numpy()
+    splits = list(grouped_kfold(m["map_seed"].to_numpy(), 5, 0, strategy="grouped_map_seed"))
+    for target, y in {"fails": (~m["holds"]).astype(int).to_numpy(),
+                      "nonconverged": (m["pf_convergence_rate"] < 0.9).astype(int).to_numpy()}.items():
+        oof = np.full(len(m), np.nan)
+        for sp in splits:
+            oof[sp.test] = LogisticRegression().fit(X2[sp.train], y[sp.train]).predict_proba(X2[sp.test])[:, 1]
+        res[f"auc_{target}"] = {
+            "-log(path/sigma0)": float(roc_auc_score(y, m["neg_log_path"])),
+            "log(ZZB/BCRB)": float(roc_auc_score(y, m["log_zzb_ratio"])),
+            "both (logistic, held-out maps)": float(roc_auc_score(y, oof)),
+        }
+    for name, sel in {"inside envelope (path/sigma0 >= 30)": m["path_over_s0"] >= 30,
+                      "outside envelope": m["path_over_s0"] < 30}.items():
+        s_ = m[sel]
+        res[name] = {
+            "n": len(s_), "frac_flagged": float(s_["flag"].mean()),
+            "holds_if_flagged": float(s_.loc[s_["flag"], "holds"].mean()) if s_["flag"].any() else float("nan"),
+            "holds_if_not_flagged": float(s_.loc[~s_["flag"], "holds"].mean()) if (~s_["flag"]).any() else float("nan"),
+            "recall_of_failures": float(s_.loc[~s_["holds"], "flag"].mean()) if (~s_["holds"]).any() else float("nan"),
+            "precision": float((~s_.loc[s_["flag"], "holds"]).mean()) if s_["flag"].any() else float("nan"),
+        }
+    g = m.groupby(pd.cut(m["path_over_s0"], EDGES), observed=True)
+    table = pd.DataFrame({"n": g.size(), "holds": g["holds"].mean(), "median_zzb_over_bcrb": g["zzb_over_bcrb"].median(),
+                          "frac_flagged": g["flag"].mean(),
+                          "median_zzb_cep_over_pcrb": g.apply(lambda x: (x["zzb_cep_m"] / x["final_cep_m"]).median(),
+                                                              include_groups=False),
+                          "median_pf_over_pcrb": g["pf_over_pcrb"].median()}).reset_index()
+    table.to_csv(out / "zzb_screen_by_band.csv", index=False)
+    m.to_csv(out / "zzb_screen_rows.csv.gz", index=False)
+    (out / "zzb_screen.json").write_text(json.dumps(res, indent=2))
+    print(table.round(3).to_string(index=False))
+    print(json.dumps(res, indent=2))
+    return res
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--campaign", default="data/analysis_pf/campaign_rebased.csv.gz")
     ap.add_argument("--scaling", default="data/analysis_m3/pf_scaling/pf_scaling_runs.csv.gz")
     ap.add_argument("--outdir", default="data/analysis_m3/envelope")
     ap.add_argument("--no-posteriors", action="store_true")
+    ap.add_argument("--zzb", default=None, help="zzb-campaign output (zzb_campaign.csv): run the ZZB screen only.")
     args = ap.parse_args()
     out = Path(args.outdir)
     out.mkdir(parents=True, exist_ok=True)
     pd.set_option("display.width", 200)
 
     d = add_ratios(pd.read_csv(args.campaign))
+    if args.zzb:
+        zzb_screen(d, pd.read_csv(args.zzb), out)
+        return
     table = envelope_table(d)
     table.to_csv(out / "envelope_table.csv", index=False)
     print(table.round(3).to_string(index=False))

@@ -8,11 +8,7 @@
           {
             "container": {
               "imageUri": "${IMAGE}",
-              "commands": [
-                "run-shard",
-                "--config", "${CONFIG}",
-                "--outdir", "/mnt/disks/out/${RUN_ID}"
-              ]
+              "commands": ${COMMANDS_JSON}
             },
             "environment": { "variables": { "GIT_SHA": "${GIT_SHA}" } }
           }
