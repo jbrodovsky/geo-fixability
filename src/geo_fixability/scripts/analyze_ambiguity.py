@@ -193,10 +193,17 @@ def zzb_screen(d: pd.DataFrame, zzb: pd.DataFrame, out: Path, flag: float = 1.5)
     from geo_fixability.evaluation import grouped_kfold
 
     m = d.merge(zzb[zzb.status == "ok"], on="noise_seed", how="inner")
+    # ZZB << BCRB only where the BCRB is below the smallest test separation
+    # (h_min = 1e-4 sigma0): every tested offset is perfectly resolved, i.e. no
+    # ambiguity at any resolved scale. For screening that is ratio 1.
+    unresolved = m["zzb_over_bcrb"] < 0.9
+    m["zzb_over_bcrb"] = m["zzb_over_bcrb"].clip(lower=1.0)
     m["log_zzb_ratio"] = np.log(m["zzb_over_bcrb"])
     m["neg_log_path"] = -np.log(m["path_over_s0"])
     m["flag"] = m["zzb_over_bcrb"] > flag
-    res: dict = {"n": len(m), "flag_threshold": flag, "frac_flagged": float(m["flag"].mean())}
+    res: dict = {"n": len(m), "flag_threshold": flag, "frac_flagged": float(m["flag"].mean()),
+                 "n_zzb_below_bcrb_clipped": int(unresolved.sum()),
+                 "clipped_frac_nonconverged": float((m.loc[unresolved, "pf_convergence_rate"] < 0.9).mean())}
     X2 = m[["neg_log_path", "log_zzb_ratio"]].to_numpy()
     splits = list(grouped_kfold(m["map_seed"].to_numpy(), 5, 0, strategy="grouped_map_seed"))
     for target, y in {"fails": (~m["holds"]).astype(int).to_numpy(),
