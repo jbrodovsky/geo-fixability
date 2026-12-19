@@ -91,3 +91,19 @@ def test_row_reproduces_sweep_v2_features(family):
     assert row["effective_dof"] == pytest.approx(res["effective_dof"], rel=1e-2)
     assert row["total_distance_m"] == pytest.approx(res["total_distance"], rel=1e-2)
     assert math.isclose(row["gradient_rms"], res["gradient_rms"])
+
+
+def test_final_feature_mode_drops_spectral_indices():
+    import pandas as pd
+
+    from geo_fixability.scripts.analyze_results import (
+        ALL_FEATURES, INTERACTION_FEATURES, NAV_FEATURES, SPECTRAL_FEATURES, _select_features,
+    )
+
+    cols = ALL_FEATURES + INTERACTION_FEATURES + NAV_FEATURES + ["traj_is_star", "traj_is_dubins"]
+    df = pd.DataFrame({c: [1.0, 2.0] for c in cols})
+    full = _select_features(df, "full")
+    final = _select_features(df, "final")
+    assert set(SPECTRAL_FEATURES) <= set(full)
+    assert not set(SPECTRAL_FEATURES) & set(final)
+    assert final == [f for f in full if f not in SPECTRAL_FEATURES]

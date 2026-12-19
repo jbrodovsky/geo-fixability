@@ -573,3 +573,34 @@ def test_star_with_fast_turns_matches_legacy_extent():
     pos, _, _ = generate(TrajectorySpec("star", speed=5.0, path_length=16000.0, omega_max_deg_s=90.0))
     r = np.linalg.norm(pos, axis=1)
     assert 950.0 < r.max() < 1010.0   # overshoot bounded by the turn radius
+
+
+def test_interpolant_gradient_batch_matches_scalar():
+    from geo_fixability.navigation import interpolant_gradient, interpolant_gradient_batch
+
+    rng = np.random.default_rng(3)
+    field = rng.standard_normal((40, 50))
+    dx = 7.0
+    px = rng.uniform(-24 * dx, 24 * dx, 200)
+    py = rng.uniform(-19 * dx, 19 * dx, 200)
+    gx, gy, oob = interpolant_gradient_batch(field, px, py, dx)
+    assert not oob.any()
+    ref = np.array([interpolant_gradient(field, a, b, dx) for a, b in zip(px, py)])
+    np.testing.assert_allclose(gx, ref[:, 0], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(gy, ref[:, 1], rtol=0, atol=1e-12)
+    gx, gy, oob = interpolant_gradient_batch(field, np.array([1e6]), np.array([0.0]), dx)
+    assert oob[0] and gx[0] == 0.0 and gy[0] == 0.0
+
+
+def test_build_scenario_matches_run_scenario():
+    from geo_fixability.pipeline import ScenarioParams, build_scenario, run_scenario
+
+    p = ScenarioParams(sigma_init=50.0, speed=5.0, duration=300.0, ins_drift_rate=0.05, sigma_meas=0.1,
+                       beta=2.0, correlation_length=300.0, dx=30.0, map_seed=7, noise_seed=8,
+                       vehicle_model="3dof", trajectory_type="lawnmower")
+    g = build_scenario(p)
+    row = run_scenario(p)
+    assert row["status"] == "ok"
+    assert row["map_npix"] == g.map_npix and row["trajectory_type"] == g.trajectory_type
+    assert g.field.shape == (g.map_npix, g.map_npix)
+    assert abs(row["total_distance"] - np.linalg.norm(np.diff(g.positions, axis=0), axis=1).sum()) < 1e-6

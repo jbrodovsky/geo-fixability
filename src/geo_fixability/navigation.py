@@ -184,6 +184,46 @@ def interpolant_gradient(field: np.ndarray, px: float, py: float, dx: float) -> 
     return float(d_col / dx), float(-d_row / dx)
 
 
+def interpolant_gradient_batch(
+    field: np.ndarray, px: np.ndarray, py: np.ndarray, dx: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Vectorized :func:`interpolant_gradient` at many positions.
+
+    Parameters
+    ----------
+    field : ndarray, shape (ny, nx)
+        Scalar field [field_units].
+    px, py : ndarray, shape (M,)
+        Positions [m], origin at field centre, east- and north-positive.
+    dx : float
+        Pixel size [m/pixel].
+
+    Returns
+    -------
+    h_gx, h_gy : ndarray, shape (M,)
+        East and north gradient [field_units/m]; 0 outside the field.
+    oob : ndarray of bool, shape (M,)
+        True where the position lies outside the field extent.
+    """
+    ny, nx = field.shape
+    col_f = nx / 2.0 + np.asarray(px, dtype=float) / dx
+    row_f = ny / 2.0 - np.asarray(py, dtype=float) / dx
+    oob = (col_f < 0) | (col_f > nx - 1) | (row_f < 0) | (row_f > ny - 1)
+    col_c = np.clip(col_f, 0.0, nx - 1.0)
+    row_c = np.clip(row_f, 0.0, ny - 1.0)
+    r0 = np.minimum(row_c.astype(np.intp), ny - 2)
+    c0 = np.minimum(col_c.astype(np.intp), nx - 2)
+    dr, dc = row_c - r0, col_c - c0
+    f00, f01 = field[r0, c0], field[r0, c0 + 1]
+    f10, f11 = field[r0 + 1, c0], field[r0 + 1, c0 + 1]
+    gx = ((1.0 - dr) * (f01 - f00) + dr * (f11 - f10)) / dx
+    gy = -((1.0 - dc) * (f10 - f00) + dc * (f11 - f01)) / dx
+    gx[oob] = 0.0
+    gy[oob] = 0.0
+    return gx, gy, oob
+
+
 # ---------------------------------------------------------------------------
 # PCRB recursion
 # ---------------------------------------------------------------------------

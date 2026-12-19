@@ -333,6 +333,45 @@ def _nan_result(params: ScenarioParams, status: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class ScenarioGeometry:
+    """The map and true path of one scenario, as :func:`run_scenario` builds them."""
+
+    field: np.ndarray            # (ny, nx), zero-mean unit-variance, origin at centre
+    prepared: PreparedMap        # gradients and map-level statistics
+    positions: np.ndarray        # (N, 2) true positions [m]
+    times: np.ndarray            # (N,) [s]
+    trajectory_type: str         # family actually flown
+    map_npix: int
+    map_extent_m: float
+    corr_len_px: float
+    map_seed: int
+
+
+def build_scenario(params: ScenarioParams | dict) -> ScenarioGeometry:
+    """
+    Rebuild a scenario's map and true path without running the bound or the filter.
+
+    Uses the same seeds, map geometry and trajectory generator as
+    :func:`run_scenario`, so post-hoc analyses (bounds, features) see exactly
+    the map and path of a stored sweep row.
+    """
+    if isinstance(params, dict):
+        params = ScenarioParams(**params)
+    if params.map_npix_fixed:
+        map_npix = int(params.map_npix_fixed)
+        map_extent_m = map_npix * params.dx
+        corr_len_px = params.correlation_length / params.dx
+    else:
+        map_npix, map_extent_m, corr_len_px = _compute_map_geometry(params)
+    map_seed = params.seed if params.map_seed is None else params.map_seed
+    field = _get_field(map_seed, map_npix, params.beta, corr_len_px)
+    prepared = _get_prepared((int(map_seed), int(map_npix), float(params.beta), float(corr_len_px)), field, params.dx)
+    positions, times, ttype_used = _generate_trajectory(params, map_extent_m)
+    return ScenarioGeometry(field, prepared, positions, times, ttype_used, map_npix, map_extent_m,
+                            corr_len_px, int(map_seed))
+
+
 def run_scenario(
     params: ScenarioParams | dict,
     *,
@@ -389,16 +428,14 @@ def _run_scenario_inner(
         )
 
     # ------------------------------------------------------------------
-    # Step 2 — Map geometry
+    # Steps 2-5 — Map geometry, map generation, map metrics, trajectory
     # ------------------------------------------------------------------
-    if params.map_npix_fixed:
-        map_npix = int(params.map_npix_fixed)
-        map_extent_m = map_npix * params.dx
-        corr_len_px = params.correlation_length / params.dx
-    else:
-        map_npix, map_extent_m, corr_len_px = _compute_map_geometry(params)
-    map_seed = params.seed if params.map_seed is None else params.map_seed
+    geom = build_scenario(params)
+    field, prepared, positions, times = geom.field, geom.prepared, geom.positions, geom.times
+    map_npix, map_extent_m, corr_len_px, map_seed = geom.map_npix, geom.map_extent_m, geom.corr_len_px, geom.map_seed
+    ttype_used = geom.trajectory_type
     noise_seed = params.seed if params.noise_seed is None else params.noise_seed
+    map_metrics = prepared.metrics(params.sigma_meas)
 
     raw_npix_uncapped = _round_up_to_multiple(
         math.ceil(max(
@@ -409,22 +446,6 @@ def _run_scenario_inner(
     )
     map_size_capped = raw_npix_uncapped > params.max_map_npix
     correlation_clamped = (params.correlation_length / params.dx) > (map_npix / 4.0)
-
-    # ------------------------------------------------------------------
-    # Step 3 — Map generation
-    # ------------------------------------------------------------------
-    field = _get_field(map_seed, map_npix, params.beta, corr_len_px)
-
-    # ------------------------------------------------------------------
-    # Step 4 — Map metrics
-    # ------------------------------------------------------------------
-    prepared = _get_prepared((int(map_seed), int(map_npix), float(params.beta), float(corr_len_px)), field, params.dx)
-    map_metrics = prepared.metrics(params.sigma_meas)
-
-    # ------------------------------------------------------------------
-    # Step 5 — Trajectory generation
-    # ------------------------------------------------------------------
-    positions, times, ttype_used = _generate_trajectory(params, map_extent_m)
 
     # Warn if most of trajectory is outside the field
     half = map_npix * params.dx / 2.0

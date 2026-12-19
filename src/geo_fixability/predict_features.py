@@ -4,9 +4,10 @@ Build model input rows by feature name for prediction on new terrain.
 A trained model records its input columns (``model_meta.json``). Prediction
 code describes a scenario once (:class:`Scenario`) and calls
 :func:`feature_row`, which assembles the values in the model's own order. This
-works for the legacy 9-feature models and for the sweep-v2 "full" models, which
+works for the legacy 9-feature models, for the sweep-v2 "full" models, which
 add trajectory-map interaction features, INS drift rate, duration and one-hot
-trajectory family.
+trajectory family, and for the "final" models (the default since #53), which
+are "full" without the spectral indices I, D and L.
 """
 
 from __future__ import annotations
